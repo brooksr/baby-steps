@@ -4,7 +4,6 @@ import { startRegistration } from '@simplewebauthn/browser';
 import type { PublicKeyCredentialCreationOptionsJSON } from '@simplewebauthn/browser';
 import { CRYING_MOOD_LEVEL } from './domain/cryContext';
 import type { NurseryData } from './domain/nurserySensor';
-import type { UnloggedSleep } from './components/NightReport';
 import { Dashboard } from './components/Dashboard';
 import { ParentDashboard } from './components/ParentDashboard';
 import { Log } from './components/Log';
@@ -17,6 +16,7 @@ import { DataBackups } from './components/DataBackups';
 import { SettingsPanel } from './components/SettingsPanel';
 import { ChildSwitcher } from './components/ChildSwitcher';
 import { QuickAddDialog } from './components/QuickAddDialog';
+import { useCareDialog } from './components/useCareDialog';
 import { InternalSignIn } from './components/InternalSignIn';
 import { Learn } from './components/Learn';
 import { CAREGIVER_EVENT_TYPES } from './domain/access';
@@ -25,9 +25,9 @@ import { downloadText } from './domain/download';
 import { createFamilyProfile, getActiveProfiles, isChild, isParent } from './domain/family';
 import { getFirstYearEvents } from './domain/firstYear';
 import type { BootstrapData, InternalFamily, RecordCollection } from './domain/internalApi';
-import { loadActiveTimers, saveActiveTimers, type ActiveTimers, type TimerType } from './domain/timers';
+import { loadActiveTimers, saveActiveTimers, timersAfterSave, type ActiveTimers, type TimerType } from './domain/timers';
 import { applyTheme, getInitialTheme } from './domain/theme';
-import type { CareEvent, CareEventType, CreateCareEventInput, TrackerExport } from './domain/types';
+import type { CareEventType, CreateCareEventInput, TrackerExport } from './domain/types';
 import { showInternalGoogle } from './storage/internalGoogle';
 import { INTERNAL_API, InternalClient, InternalRequestError, internalRequest, type QueuedMutation } from './storage/internalClient';
 import { OtherAccountError, withRecentSignIn } from './storage/internalReauth';
@@ -51,8 +51,9 @@ export default function InternalApp() {
   const [error,setError] = useState(''); const [notice,setNotice] = useState(''); const [offline,setOffline] = useState(false); const [busy,setBusy] = useState(false);
   // Reads in flight, background polls included, so the sync button spins whenever one is.
   const [syncing,setSyncing] = useState(0);
-  const [dialog,setDialog] = useState<CareEventType | null>(null); const [editing,setEditing] = useState<CareEvent | null>(null);
-  const [preset,setPreset] = useState<UnloggedSleep | null>(null);
+  // Opening, editing and closing replace all of the dialog's state at once, so
+  // a picked sleep or an edited entry never leaks its times into a new entry.
+  const { close:closeDialog,edit:setEditing,editing,open:setDialog,openPreset,preset,type:dialog } = useCareDialog();
   const [timers,setTimers] = useState<ActiveTimers>({}); const [theme,setTheme] = useState(getInitialTheme);
   const [recovery,setRecovery] = useState<{ accountId: string; codes: string[] }>();
   const [invite,setInvite] = useState(() => new URLSearchParams(window.location.hash.slice(1)).get('invite') ?? '');
@@ -164,8 +165,14 @@ export default function InternalApp() {
   const childEvents = data.data.events.filter((e) => childIds.has(e.babyId));
   const allowed: readonly View[] = caregiver ? ['Home','Care','Account'] : parent ? views.filter((v) => v !== 'Care') : views.filter((v) => !['Shopping','To-do'].includes(v));
   const showing = allowed.includes(view) ? view : 'Home';
-  function changeTimer(type: TimerType,start: boolean) { const next = { ...timers }; if (start) next[type] = { startedAt:new Date().toISOString() }; else delete next[type]; setTimers(next); saveActiveTimers(timerKey,next); }
-  async function saveEvent(input: CreateCareEventInput) { const id = editing?.id ?? crypto.randomUUID(); await mutate('events',id,'save',{ ...input,babyId:profile!.id }); setDialog(null); setEditing(null); }
+  function storeTimers(next: ActiveTimers) { setTimers(next); saveActiveTimers(timerKey,next); }
+  // Starting a timer closes the dialog, as in the legacy app: the entry is
+  // finished from the running timer later, not saved on its start now.
+  function changeTimer(type: TimerType,start: boolean) { const next = { ...timers }; if (start) next[type] = { startedAt:new Date().toISOString() }; else delete next[type]; storeTimers(next); if (start) closeDialog(); }
+  async function saveEvent(input: CreateCareEventInput) { const id = editing?.id ?? crypto.randomUUID(); await mutate('events',id,'save',{ ...input,babyId:profile!.id });
+    // A new entry saved over a running timer ends that timer; otherwise the next one would open on its old start.
+    const next = timersAfterSave(timers,input.type,Boolean(editing)); if (next !== timers) storeTimers(next);
+    closeDialog(); }
   return <div className="app-shell internal-app">
     <header className="app-header"><a className="app-brand" href={import.meta.env.BASE_URL} aria-label="BabySteps home"><img src={`${import.meta.env.BASE_URL}icons/icon-96.png`} alt="" width="40" height="40" /></a><ChildSwitcher activeId={profile.id} profiles={people} onSelect={(id) => { setActiveId(id); setView('Home'); }} />
       {families.length > 1 && <label>Family<select value={family} onChange={(e) => { setData(undefined); setQueue([]); setFamily(e.target.value); }}>{families.map((f) => <option key={f.familyId} value={f.familyId}>{f.name}</option>)}</select></label>}
@@ -189,7 +196,7 @@ export default function InternalApp() {
     {showing === 'Log' && <Log key={`${profile.id}:${logTypeFilter ?? 'all'}`} initialType={logTypeFilter} events={events} firstYearEvents={getFirstYearEvents(profile,events)} profile={profile} profiles={people} onAdd={setDialog} onDelete={(id) => mutate('events',id,'remove')} onEdit={setEditing} />}
     {showing === 'Reports' && (parent ? <ParentReports childEvents={childEvents} events={events} profile={profile} profiles={people} /> : <Reports events={events} profile={profile} profiles={people}
         loadNursery={async () => (await internalRequest<{ nursery:NurseryData }>(api,`/families/${encodeURIComponent(family)}/nursery`)).nursery}
-        onLogSleep={(sleep) => { setPreset(sleep); setDialog('sleep'); }}
+        onLogSleep={openPreset}
         onLogSleeps={async (sleeps) => { for (const sleep of sleeps) await mutate('events',crypto.randomUUID(),'save',{ babyId:profile.id,endedAt:sleep.endedAt,startedAt:sleep.startedAt,type:'sleep' }); }}
         onMarkCries={async (cries) => { for (const cry of cries) await mutate('events',crypto.randomUUID(),'save',{ babyId:profile.id,level:CRYING_MOOD_LEVEL,notes:cry.notes,startedAt:cry.startedAt,type:'mood' }); }} />)}
     {showing === 'Care' && <Care caregiverView={caregiver} events={events} profile={profile} profiles={people} onEdit={setEditing} onSaveProfile={(patch) => mutate('profiles',patch.id ?? profile.id,'save',patch)}
@@ -242,7 +249,7 @@ export default function InternalApp() {
     <nav className="bottom-nav" aria-label="Primary" style={{ gridTemplateColumns:`repeat(${allowed.filter((item) => item !== 'Learn').length}, minmax(0,1fr))` }}>{allowed.filter((item) => item !== 'Learn').map((item) => {
       const Icon = icons[item]; return <button key={item} className={showing === item ? 'active' : ''} aria-pressed={showing === item} onClick={() => { setNotice(''); if (item === 'Log') setLogTypeFilter(null); setView(item); window.history.replaceState(null,'',`#${item.toLowerCase()}`); }}><Icon aria-hidden="true" /><span>{item}</span></button>;
     })}</nav>
-    <QuickAddDialog activeTimers={timers} eventType={dialog} editEvent={editing} loggedBy={caregiver || !editing ? data.actorProfileId : undefined} profile={profile} profiles={people} presetTimes={preset} onClose={() => { setDialog(null); setEditing(null); setPreset(null); }} onSave={saveEvent}
+    <QuickAddDialog activeTimers={timers} eventType={dialog} editEvent={editing} loggedBy={caregiver || !editing ? data.actorProfileId : undefined} profile={profile} profiles={people} presetTimes={preset} onClose={closeDialog} onSave={saveEvent}
       onTimerStart={(type) => changeTimer(type,true)} onTimerStop={(type) => changeTimer(type,false)} />
   </div>;
 }

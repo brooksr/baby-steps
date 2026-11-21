@@ -86,3 +86,18 @@ export function formatElapsed(seconds: number): string {
   }
   return `${m}:${String(s).padStart(2, '0')}`;
 }
+
+/**
+ * A new entry saved while its type's timer runs is that timer's entry, so the
+ * timer ends with it. Left running, the next entry of that type would open on
+ * the old timer's start instead of now. An edit leaves timers alone.
+ */
+export function timersAfterSave(timers: ActiveTimers, type: string, editing: boolean): ActiveTimers {
+  if (editing || !isTimerType(type) || !timers[type]) {
+    return timers;
+  }
+
+  const next = { ...timers };
+  delete next[type];
+  return next;
+}
