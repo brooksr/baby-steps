@@ -146,6 +146,29 @@ export interface BabyNight {
   heard: HeardCry[];
   /** The sensor's own summary of the night, when the phone was running. */
   sensor: { coveragePercent: number; cryEpisodes: number } | null;
+  /** What a nursery camera saw over the night, when one was running. */
+  camera: CameraLayer | null;
+}
+
+/**
+ * A nursery camera's view of a night or day: sleeps it saw (offered to log —
+ * never counted as sleep until someone logs them) and how much the baby moved.
+ */
+export interface CameraLayer {
+  sleeps: Array<{
+    startedAt: string;
+    endedAt: string;
+    minutes: number;
+    settleMinutes: number | null;
+    /** The parts no logged sleep covers yet, each long enough to log. */
+    unlogged: Array<{ endedAt: string; startedAt: string }>;
+  }>;
+  movements: number;
+  /** Minutes the camera could judge the crib (light enough, running). */
+  videoMinutes: number;
+  inCribMinutes: number;
+  /** Minutes in intervals where the baby moved a lot (restless). */
+  restlessMinutes: number;
 }
 
 interface Span {
@@ -282,6 +305,42 @@ function getHeardCries(nursery: NurseryData | null | undefined, span: Span): Hea
   return bouts.map((bout) => ({ endedAt: isoOf(bout.end), episodes: bout.episodes, startedAt: isoOf(bout.start), withWake: false }));
 }
 
+/** An interval with movement in this share of its frames or more reads as restless. */
+const RESTLESS_PERCENT = 10;
+
+function getCameraLayer(nursery: NurseryData | null | undefined, span: Span, sleepSpans: Span[]): CameraLayer | null {
+  const inSpan = (item: { startedAt: string; endedAt: string }) => new Date(item.startedAt).getTime() < span.end && new Date(item.endedAt).getTime() > span.start;
+  const motion = (nursery?.motion ?? []).filter(inSpan);
+  const seen = (nursery?.cameraSleeps ?? []).filter(inSpan);
+
+  if (motion.length === 0 && seen.length === 0) {
+    return null;
+  }
+
+  const minStretch = MIN_STRETCH_MINUTES * MINUTE_MS;
+  const sleeps = seen.map((sleep) => {
+    const bound = { end: Math.min(new Date(sleep.endedAt).getTime(), span.end), start: Math.max(new Date(sleep.startedAt).getTime(), span.start) };
+    return {
+      endedAt: isoOf(bound.end),
+      minutes: minutesOf(bound),
+      settleMinutes: sleep.settleMinutes,
+      startedAt: isoOf(bound.start),
+      unlogged: subtractSpans(bound, sleepSpans)
+        .filter((part) => part.end - part.start >= minStretch)
+        .map((part) => ({ endedAt: isoOf(part.end), startedAt: isoOf(part.start) }))
+    };
+  });
+  const sum = (pick: (row: (typeof motion)[number]) => number) => Math.round(motion.reduce((total, row) => total + pick(row), 0));
+
+  return {
+    inCribMinutes: sum((row) => row.inCribMinutes),
+    movements: sum((row) => row.movements),
+    restlessMinutes: sum((row) => (row.activePercent >= RESTLESS_PERCENT ? row.videoMinutes : 0)),
+    sleeps,
+    videoMinutes: sum((row) => row.videoMinutes)
+  };
+}
+
 function getSensorSummary(nursery: NurseryData | null | undefined, dateKey: string) {
   // Two phones on one night: the one that heard more of it speaks for it.
   const rows = (nursery?.nights ?? []).filter((night) => night.nightOf === dateKey);
@@ -315,6 +374,7 @@ export function getBabyNight(events: CareEvent[], dateKey: string, nursery?: Nur
   const heard = getHeardCries(nursery, { end: until, start: span.start });
   const night: BabyNight = {
     bedtime: bedSpan ? isoOf(bedSpan.start) : null,
+    camera: until > span.start ? getCameraLayer(nursery, { end: until, start: span.start }, sleepSpans) : null,
     dateKey,
     edges: [],
     endedAt: isoOf(span.end),
@@ -490,6 +550,8 @@ export interface BabyDay {
   napMinutes: number;
   longestNapMinutes: number;
   heard: HeardCry[];
+  /** What a nursery camera saw over the day, when one was running. */
+  camera: CameraLayer | null;
 }
 
 /** The 12 hours after a night: its naps as logged, its entries, and room to log a nap. */
@@ -519,7 +581,10 @@ export function getBabyDay(events: CareEvent[], nightKey: string, nursery?: Nurs
   const heard = until > span.start ? getHeardCries(nursery, { end: until, start: span.start }) : [];
   const stretches: SleepStretch[] = naps.map((nap) => ({ endedAt: isoOf(nap.end), minutes: minutesOf(nap), source: 'logged', startedAt: isoOf(nap.start), unlogged: [] }));
 
+  const allSleep = getSleepSpans(events, nowMs);
+
   return {
+    camera: until > span.start ? getCameraLayer(nursery, { end: until, start: span.start }, allSleep) : null,
     dateKey: shiftNightKey(nightKey, 1),
     endedAt: isoOf(span.end),
     heard: heard.map((cry) => {

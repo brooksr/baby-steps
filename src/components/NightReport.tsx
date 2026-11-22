@@ -10,6 +10,7 @@ import {
   shiftNightKey,
   type BabyDay,
   type BabyNight,
+  type CameraLayer,
   type HeardCry,
   type NightStat,
   type NightWake,
@@ -415,6 +416,81 @@ function SensorLine({ night, nursery }: { night: BabyNight; nursery: NurseryData
   );
 }
 
+/**
+ * What a nursery camera saw: its sleeps, offered to log (tap one to open the
+ * sleep form with its times, or log every finished one), and how much the baby
+ * moved. A camera sleep is never counted as sleep until it is logged — the
+ * camera sees a still baby, not a sleeping one.
+ */
+export function CameraPanel({ day, night, onLog, onLogAll }: {
+  day: CameraLayer | null;
+  night: CameraLayer | null;
+  onLog?: (sleep: UnloggedSleep) => void;
+  onLogAll?: (sleeps: UnloggedSleep[]) => Promise<void>;
+}) {
+  const [logging, setLogging] = useState(false);
+  const layers = [['Night', night], ['Day', day]] as const;
+  const shown = layers.filter(([, layer]) => layer);
+
+  if (shown.length === 0) {
+    return null;
+  }
+
+  const toLog = shown.flatMap(([, layer]) => layer!.sleeps.flatMap((sleep) => sleep.unlogged));
+
+  async function logAll() {
+    setLogging(true);
+
+    try {
+      await onLogAll?.(toLog);
+    } finally {
+      setLogging(false);
+    }
+  }
+
+  return (
+    <div className="camera-panel" aria-label="Nursery camera">
+      <div className="cry-panel-head">
+        <strong>Nursery camera</strong>
+        {onLogAll && toLog.length > 1 && (
+          <button className="secondary-button" disabled={logging} type="button" onClick={() => void logAll()}>
+            {logging ? 'Logging…' : `Log ${plural(toLog.length, 'camera sleep')}`}
+          </button>
+        )}
+      </div>
+      {shown.map(([label, layer]) => (
+        <div className="camera-layer" key={label}>
+          <p className="night-note">
+            <b>{label}:</b> {layer!.videoMinutes > 0
+              ? `moved ${plural(layer!.movements, 'time')}${layer!.restlessMinutes > 0 ? ` · restless ${minutes(layer!.restlessMinutes)}` : ''} · in the crib ${minutes(layer!.inCribMinutes)} of ${minutes(layer!.videoMinutes)} watched`
+              : 'too dark or not running to judge movement'}
+          </p>
+          {layer!.sleeps.length > 0 && (
+            <ul className="camera-sleeps">
+              {layer!.sleeps.map((sleep) => (
+                <li key={sleep.startedAt}>
+                  <span>
+                    Asleep {formatClock(sleep.startedAt)}–{formatClock(sleep.endedAt)} · {minutes(sleep.minutes)}
+                    {sleep.settleMinutes != null && ` · settled in ${minutes(sleep.settleMinutes)}`}
+                  </span>
+                  {sleep.unlogged.length === 0
+                    ? <small>logged</small>
+                    : onLog && sleep.unlogged.map((part) => (
+                      <button className="secondary-button" key={part.startedAt} type="button" onClick={() => onLog(part)}>
+                        {sleep.unlogged.length > 1 ? `Log ${formatClock(part.startedAt)}–${formatClock(part.endedAt)}` : 'Log'}
+                      </button>
+                    ))}
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+      ))}
+      <p className="night-note">The camera's guess from movement and crying — not counted as sleep until you log it.</p>
+    </div>
+  );
+}
+
 /** The entry colors this night's dots use, for the legend. */
 function entryTypes(night: BabyNight): CareEventType[] {
   return [...new Set([...night.wakes, ...night.edges].flatMap((wake) => wake.types))].sort();
@@ -571,6 +647,8 @@ export function NightReport({ events, loadNursery, now: fixedNow, onLogSleep, on
       <CryPanel cries={[...night.heard, ...day.heard]} events={events} onMark={onMarkCries} onSelect={selectCry} selected={selectedCry} />
 
       <SensorLine night={night} nursery={nursery} />
+
+      <CameraPanel day={day.upcoming ? null : day.camera} night={night.camera} onLog={onLogSleep} onLogAll={onLogSleeps} />
 
       <details className="reference-details night-explanation"><summary>How sleep is estimated</summary>
       <p className="night-note">

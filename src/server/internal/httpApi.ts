@@ -1,7 +1,7 @@
 /// <reference types="node" />
 import type { DatabaseSync } from 'node:sqlite';
 import type { AuthenticationResponseJSON, RegistrationResponseJSON } from '@simplewebauthn/server';
-import { NURSERY_SCHEMAS, readNurseryValues } from '../../domain/nurserySensor';
+import { NURSERY_SCHEMAS, readNurseryCamera, readNurseryValues } from '../../domain/nurserySensor';
 import { parseNurseryBatch } from '../nurseryApi';
 import { digest } from './accounts';
 import { canonicalJson } from './validation';
@@ -181,7 +181,7 @@ export function createInternalHandler(db: DatabaseSync, config: AuthConfig, cloc
       if (route === 'nursery' && !write) {
         const records = repository.nurseryData();
         const values = (kind: 'night' | 'episode') => { const columns = NURSERY_SCHEMAS[kind].columns; return [[...columns],...records.filter((r) => r.kind === kind).map((r) => columns.map((key) => object(r.data)[key] ?? null))]; };
-        return json({ records,nursery:readNurseryValues(values('night'),values('episode')) });
+        return json({ records,nursery:{ ...readNurseryValues(values('night'),values('episode')),...readNurseryCamera(records.map((r) => ({ data:object(r.data),kind:String(r.kind) }))) } });
       }
       if (route === 'invitations' && write) return json(auth.invite(browser(), familyId, text(body.profileId)));
       return json({ error: 'method' }, 405);

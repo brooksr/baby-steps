@@ -1,6 +1,6 @@
 import { resolveChild } from '../domain/eventRequest';
 import { getActiveProfiles, getFirstName, isChild } from '../domain/family';
-import { NURSERY_SCHEMAS } from '../domain/nurserySensor';
+import { CAMERA_SOURCE, NURSERY_SCHEMAS } from '../domain/nurserySensor';
 import type { CareEvent, DiaperEvent, FeedEvent } from '../domain/types';
 import type { BabyTrackerStore } from '../storage/contracts';
 import { isAuthorized } from './eventsApi';
@@ -11,8 +11,10 @@ export { NURSERY_SCHEMAS };
  * `POST /api/nursery` — numeric summaries from the nursery sensor phone
  * (`oneplus` project, `sync/DeliveryCoordinator.kt`), upserted into four
  * dedicated tabs on the family sheet. It never touches Events: these are
- * experimental sound measurements, not care records. Suggestions built from
- * them (a likely cry, a quiet window) belong in the app, labelled as such.
+ * experimental sensor measurements, not care records. Suggestions built from
+ * them (a likely cry, a quiet window, a sleep a nursery camera saw) belong in
+ * the app, labelled as such. `parseNurseryBatch` is shared with the internal
+ * backend's `nursery-delivery`, which is the only receiver of camera kinds.
  *
  * `GET /api/nursery` is the one read the phone gets: the last feed, change and
  * heard cry, for its lock screen. Same token, same exact path — nginx proxies
@@ -34,8 +36,8 @@ export interface NurseryRecord { data: Record<string, Cell>; key: string; kind: 
 
 const TIMESTAMPS = ['startUtc', 'endUtc', 'windowStartUtc', 'windowEndUtc', 'observedThroughUtc'];
 const LEVELS = ['soundLevelDbfs', 'peakDbfs'];
-const NUMERIC = ['sessionId', 'episodeId', 'durationMs', 'capturedMs', 'validMs', 'silencedMs', 'coveragePercent', ...LEVELS, 'clippedWindows', 'maxScore', 'elapsedMs', 'predictions', 'droppedWindows', 'meanInferenceMs', 'maxInferenceMs', 'expectedMs', 'sessions', 'cryEpisodes', 'cryMs', 'longestCryMs', 'speechEpisodes', 'speechMs', 'snoringEpisodes', 'snoringMs', 'coughEpisodes', 'ambientNoiseMs'];
-const EPISODE_LABELS = ['baby_cry', 'speech', 'snoring', 'cough'];
+const NUMERIC = ['sessionId', 'episodeId', 'durationMs', 'videoMs', 'inCribMs', 'movements', 'activePercent', 'cryMs', 'settleMs', 'capturedMs', 'validMs', 'silencedMs', 'coveragePercent', ...LEVELS, 'clippedWindows', 'maxScore', 'elapsedMs', 'predictions', 'droppedWindows', 'meanInferenceMs', 'maxInferenceMs', 'expectedMs', 'sessions', 'cryEpisodes', 'cryMs', 'longestCryMs', 'speechEpisodes', 'speechMs', 'snoringEpisodes', 'snoringMs', 'coughEpisodes', 'ambientNoiseMs'];
+const EPISODE_LABELS = ['baby_cry', 'baby_fuss', 'speech', 'snoring', 'cough'];
 
 /** The whole batch or nothing: one bad record refuses the request, with the reason. */
 export function parseNurseryBatch(body: unknown): { ok: true; records: NurseryRecord[] } | { error: string; ok: false } {
@@ -76,9 +78,14 @@ export function parseNurseryBatch(body: unknown): { ok: true; records: NurseryRe
     const at = (name: string) => cells[name];
     if ('coveragePercent' in cells && at('coveragePercent') !== null && ((at('coveragePercent') as number) > 100)) return fail('invalid_coverage');
     if ('sessionId' in cells && !(Number.isSafeInteger(at('sessionId')) && (at('sessionId') as number) >= 1)) return fail('invalid_session');
-    // The sensor measures sound. It may not claim sleep or movement.
+    // A phone session measures sound only: it may not claim sleep or movement.
+    // Seeing the crib is the camera kinds' job (`motion`, `sleep`), and they
+    // must say so with their source — still suggestions, never Events.
     if ('sleepState' in cells && at('sleepState') !== 'unknown') return fail('unsupported_sleep_state');
     if ('movementState' in cells && at('movementState') !== 'not_measured') return fail('unsupported_movement_state');
+    if ((kind === 'motion' || kind === 'sleep') && at('source') !== CAMERA_SOURCE) return fail('invalid_camera_source');
+    if (kind === 'motion' && ((at('durationMs') as number) > 15 * 60_000 || (at('activePercent') as number) > 100)) return fail('invalid_motion');
+    if (kind === 'sleep' && (typeof at('sleepId') !== 'string' || !(Date.parse(String(at('endUtc'))) > Date.parse(String(at('startUtc')))) || (at('durationMs') as number) > 24 * 3_600_000)) return fail('invalid_sleep');
     if (kind === 'episode' && (!EPISODE_LABELS.includes(String(at('label'))) || at('source') !== 'model_experimental' || (at('maxScore') as number) > 1)) return fail('invalid_episode');
     if (kind === 'interval' && (at('durationMs') as number) > 15 * 60_000) return fail('invalid_interval');
     if (kind === 'night' && (!/^\d{4}-\d{2}-\d{2}$/.test(String(at('nightOf'))) || !['in_progress', 'complete'].includes(String(at('status'))) || (at('expectedMs') as number) > 25 * 3_600_000)) return fail('invalid_night');

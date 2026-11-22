@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { getBabyDay, getBabyNight, getBabyNightsReport, getCurrentNightKey, getRecentNightsRange, shiftNightKey } from './babyNights';
-import type { NurseryData } from './nurserySensor';
+import { readNurseryCamera, type NurseryData } from './nurserySensor';
 import type { CareEvent } from './types';
 
 const base = { babyId: 'avery-example', createdAt: '2026-10-01T00:00:00.000Z', syncState: 'synced' as const, updatedAt: '2026-10-01T00:00:00.000Z' };
@@ -50,6 +50,52 @@ const clock = (iso: string) => {
   const date = new Date(iso);
   return `${String(date.getHours()).padStart(2, '0')}:${String(date.getMinutes()).padStart(2, '0')}`;
 };
+
+describe('a nursery camera over the night', () => {
+  const motion = (local: string, movements: number, activePercent: number) => ({
+    activePercent, crySeconds: 0, endedAt: at(new Date(new Date(local).getTime() + 5 * 60_000).toISOString().slice(0, 16)), inCribMinutes: 5, movements,
+    sourceDeviceId: 'cam-1', startedAt: at(local), videoMinutes: 5
+  });
+  const camera: NurseryData = {
+    ...nursery,
+    cameraSleeps: [
+      // Overlaps the logged bedtime sleep (19:00–21:50): only the rest is offered.
+      { endedAt: at('2026-10-12T22:30'), settleMinutes: 12, sourceDeviceId: 'cam-1', startedAt: at('2026-10-12T21:00') },
+      { endedAt: at('2026-10-13T01:05'), settleMinutes: null, sourceDeviceId: 'cam-1', startedAt: at('2026-10-12T23:00') }
+    ],
+    motion: [motion('2026-10-12T23:00', 1, 2), motion('2026-10-12T23:05', 9, 25), motion('2026-10-13T08:00', 4, 5)]
+  };
+
+  it('offers what the camera saw as sleeps to log, never counting them as sleep', () => {
+    const night = getBabyNight(loggedNight, '2026-10-12', camera, afternoon);
+    const plain = getBabyNight(loggedNight, '2026-10-12', nursery, afternoon);
+
+    expect(night.sleepMinutes).toBe(plain.sleepMinutes);
+    expect(night.camera?.sleeps.map((s) => [clock(s.startedAt), clock(s.endedAt), s.settleMinutes])).toEqual([['21:00', '22:30', 12], ['23:00', '01:05', null]]);
+    expect(night.camera?.sleeps[0].unlogged.map((part) => [clock(part.startedAt), clock(part.endedAt)])).toEqual([['21:50', '22:30']]);
+    expect(night.camera?.sleeps[1].unlogged).toHaveLength(1);
+  });
+
+  it('sums movement inside the night only, calling a busy interval restless', () => {
+    const night = getBabyNight(loggedNight, '2026-10-12', camera, afternoon);
+
+    expect(night.camera).toMatchObject({ inCribMinutes: 10, movements: 10, restlessMinutes: 5, videoMinutes: 10 });
+    expect(getBabyDay(loggedNight, '2026-10-12', camera, afternoon).camera).toMatchObject({ movements: 4, sleeps: [] });
+    expect(getBabyNight(loggedNight, '2026-10-12', nursery, afternoon).camera).toBeNull();
+  });
+
+  it('reads camera rows from the backend, skipping any that is not from a camera', () => {
+    const read = readNurseryCamera([
+      { data: { endUtc: '2026-10-13T05:00:00Z', settleMs: 600000, source: 'camera_experimental', sourceDeviceId: 'cam-1', startUtc: '2026-10-13T03:00:00Z' }, kind: 'sleep' },
+      { data: { endUtc: '2026-10-13T05:00:00Z', source: 'model_experimental', startUtc: '2026-10-13T03:00:00Z' }, kind: 'sleep' },
+      { data: { activePercent: 12, cryMs: 4000, endUtc: '2026-10-13T03:05:00Z', inCribMs: 300000, movements: 2, source: 'camera_experimental', sourceDeviceId: 'cam-1', startUtc: '2026-10-13T03:00:00Z', videoMs: 240000 }, kind: 'motion' },
+      { data: { endUtc: '2026-10-13T03:04:00Z', label: 'baby_cry', startUtc: '2026-10-13T03:02:00Z' }, kind: 'episode' }
+    ]);
+
+    expect(read.cameraSleeps).toEqual([{ endedAt: '2026-10-13T05:00:00.000Z', settleMinutes: 10, sourceDeviceId: 'cam-1', startedAt: '2026-10-13T03:00:00.000Z' }]);
+    expect(read.motion).toEqual([{ activePercent: 12, crySeconds: 4, endedAt: '2026-10-13T03:05:00.000Z', inCribMinutes: 5, movements: 2, sourceDeviceId: 'cam-1', startedAt: '2026-10-13T03:00:00.000Z', videoMinutes: 4 }]);
+  });
+});
 
 describe('a baby’s night', () => {
   it('reads wakes from night care entries and sleep from the stretches between them', () => {

@@ -29,6 +29,32 @@ const now = new Date('2026-10-13T15:00');
 
 const week = getRecentNightsRange(events, 7, now);
 
+describe('NightReport camera panel', () => {
+  const camera: NurseryData = {
+    ...nursery,
+    cameraSleeps: [{ endedAt: at('2026-10-13T01:00'), settleMinutes: 15, sourceDeviceId: 'cam-1', startedAt: at('2026-10-12T22:10') }],
+    motion: [{ activePercent: 3, crySeconds: 0, endedAt: at('2026-10-12T22:15'), inCribMinutes: 5, movements: 2, sourceDeviceId: 'cam-1', startedAt: at('2026-10-12T22:10'), videoMinutes: 5 }]
+  };
+
+  it('offers a camera sleep to log and says how much the baby moved', async () => {
+    const onLogSleep = vi.fn();
+    render(<NightReport events={events} loadNursery={async () => camera} now={now} onLogSleep={onLogSleep} />);
+
+    const panel = await screen.findByLabelText('Nursery camera');
+    expect(within(panel).getByText(/moved 2 times/)).toBeInTheDocument();
+    expect(within(panel).getByText(/settled in 15/)).toBeInTheDocument();
+    fireEvent.click(within(panel).getByRole('button', { name: 'Log' }));
+    expect(onLogSleep).toHaveBeenCalledWith({ endedAt: at('2026-10-13T01:00'), startedAt: at('2026-10-12T22:10') });
+  });
+
+  it('shows nothing without a camera', async () => {
+    render(<NightReport events={events} loadNursery={async () => nursery} now={now} />);
+
+    await screen.findByText(/Nursery sensor/);
+    expect(screen.queryByLabelText('Nursery camera')).not.toBeInTheDocument();
+  });
+});
+
 describe('NightReport', () => {
   it('opens on last night with its wakes on the track and its bedtime', () => {
     render(<NightReport events={events} now={now} />);

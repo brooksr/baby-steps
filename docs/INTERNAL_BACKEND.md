@@ -2,6 +2,16 @@
 
 ## Implementation and rollout status
 
+> **Live status, verified on the Pi 2026-11-22:** the household runs on the
+> internal backend. The Pi cut over on 2026-10-16 (`~/babysteps/internal/cutover-complete`;
+> the root site serves `dist-internal-root`). Only the `babysteps-internal` and `babysteps`
+> (nginx) containers run, the legacy `/api/events` and `/api/nursery` answer 410,
+> `update.sh` is not scheduled, and the internal PWA wires no Sheets store — Google Sheets
+> storage is off. Leftover legacy credentials (`events.env`, `service-account.json`,
+> `broker.env`) are still on the Pi but unused. The status text below predates the
+> cutover and is kept as history. Nursery cameras (`motion`/`sleep` kinds) are
+> described in AGENTS.md → "Camera sensors may claim sight".
+
 The optional internal backend is implemented in this repository: BabySteps-owned
 accounts, passkeys, optional linked Google sign-in, SQLite persistence, a
 versioned API, an offline PWA, and account enrollment for phone/watch/nursery.

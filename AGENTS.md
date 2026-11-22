@@ -785,6 +785,19 @@ stays on the phone.
   records. Suggested events built from them (a likely cry, a quiet window that
   might be sleep) belong in the app and must read as suggestions. The phone
   makes no sleep, mood or movement claim; the parser refuses one.
+- **Camera sensors may claim sight (2026-11-22).** A nursery camera (the
+  HomeLab analyzer, enrolled as a `nursery` native device) sends two more
+  kinds through the internal backend's `nursery-delivery` only: `motion`
+  (5-minute movement intervals) and `sleep` (a sleep it detected), plus cry
+  and `baby_fuss` episodes. Both camera kinds must carry
+  `source: camera_experimental` — that is what lets them claim movement or
+  sleep; a phone `session` is still refused one. They are still never Events:
+  Night & Day shows them in a **Nursery camera** panel, a detected sleep is
+  only counted once someone taps Log (the usual sleep form) or "Log N camera
+  sleeps", and the parts a logged sleep already covers are not offered. The
+  camera kinds have no Sheets tab: the Sheets store is retired. Android
+  (`NightRepository.kt`, Nights) does not read them yet — a deliberate parity
+  gap; the PWA is where they show.
 - Reports → **Nights** reads the Nightly Summaries and Sound Episodes tabs
   back as a heard-crying layer (see "Nights" below).
 - The contract is versioned (`schemaVersion` 2) and mirrored in the phone's
@@ -1083,6 +1096,12 @@ stays on the phone.
     coverage figure is the phone's own noon-to-noon day.
   - `NURSERY_SCHEMAS` lives in `domain/nurserySensor.ts`, shared by the Pi's
     parser and this reader.
+  - **A nursery camera is a layer too** (`BabyNight.camera`, `BabyDay.camera`,
+    `getCameraLayer`): its sleeps and movement over the window, shown by
+    `CameraPanel`. A camera sleep never adds to `sleepMinutes` or cuts an
+    estimate; its `unlogged` parts (not covered by a logged sleep, 30 minutes
+    or more) are what Log offers. An interval with movement in 10% or more of
+    its frames counts as restless.
   - **The day** (`getBabyDay`) runs from that night's getting up to the next
     night's going down, so the two tracks tile. Its sleep is **never
     estimated** — a baby is awake between daytime feeds — so naps are drawn only

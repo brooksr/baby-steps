@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { describe, expect, it, vi } from 'vitest';
-import { createNurseryHandler, createNurseryStatusReader, NURSERY_SCHEMAS, type NurserySheets } from './nurseryApi';
+import { createNurseryHandler, createNurseryStatusReader, NURSERY_SCHEMAS, parseNurseryBatch, type NurserySheets } from './nurseryApi';
 import type { BabyProfile, CareEvent } from '../domain/types';
 
 /** A spreadsheet as tab → rows, with A1 ranges good enough for what the upsert sends. */
@@ -156,6 +156,35 @@ describe('nursery API', () => {
     const { rows, send } = setup();
     await Promise.all([send([interval]), send([interval]), send([interval])]);
     expect(rows('Nursery Sound Levels')).toHaveLength(2);
+  });
+});
+
+describe('camera records (internal nursery-delivery)', () => {
+  const motion = { data: { activePercent: 4.5, cryMs: 0, durationMs: 300000, endUtc: '2026-10-12T03:05:00Z', inCribMs: 300000, movements: 3, source: 'camera_experimental', sourceDeviceId: 'cam-1', startUtc: '2026-10-12T03:00:00Z', videoMs: 300000 }, key: 'cam-1:motion:1791846000', kind: 'motion', schemaVersion: 2 };
+  const sleep = { data: { durationMs: 7200000, endUtc: '2026-10-12T05:00:00Z', settleMs: 600000, sleepId: '1791846000', source: 'camera_experimental', sourceDeviceId: 'cam-1', startUtc: '2026-10-12T03:00:00Z' }, key: 'cam-1:sleep:1791846000', kind: 'sleep', schemaVersion: 2 };
+  const fuss = { ...episode, data: { ...episode.data, label: 'baby_fuss', sourceDeviceId: 'cam-1' }, key: 'cam-1:episode:baby_fuss:7' };
+  const parse = (records: unknown[]) => parseNurseryBatch({ deviceId: 'cam-1', records, schemaVersion: 2 });
+
+  it('accepts movement, sleep and fussing from a camera', () => {
+    expect(parse([motion, sleep, fuss])).toMatchObject({ ok: true, records: [{ kind: 'motion' }, { kind: 'sleep' }, { kind: 'episode' }] });
+  });
+
+  it('lets only records that say they come from a camera claim sight', () => {
+    for (const [record, error] of [
+      [{ ...motion, data: { ...motion.data, source: 'model_experimental' } }, 'invalid_camera_source'],
+      [{ ...sleep, data: { ...sleep.data, source: null } }, 'invalid_camera_source'],
+      [{ ...motion, data: { ...motion.data, durationMs: 16 * 60_000 } }, 'invalid_motion'],
+      [{ ...motion, data: { ...motion.data, activePercent: 101 } }, 'invalid_motion'],
+      [{ ...sleep, data: { ...sleep.data, endUtc: sleep.data.startUtc } }, 'invalid_sleep'],
+      [{ ...sleep, data: { ...sleep.data, sleepId: 5 } }, 'invalid_sleep'],
+      [{ ...sleep, data: { ...sleep.data, extra: 1 } }, 'unexpected_field']
+    ] as const) expect(parse([record]), JSON.stringify(record.data)).toEqual({ error, ok: false });
+  });
+
+  it('still keeps a phone session to sound', () => {
+    const phone = { ...session, data: { ...session.data, sourceDeviceId: 'cam-1' }, key: 'cam-1:1000:1:session' };
+    expect(parse([{ ...phone, data: { ...phone.data, sleepState: 'asleep' } }])).toEqual({ error: 'unsupported_sleep_state', ok: false });
+    expect(parse([{ ...phone, data: { ...phone.data, movementState: 'moving' } }])).toEqual({ error: 'unsupported_movement_state', ok: false });
   });
 });
 
