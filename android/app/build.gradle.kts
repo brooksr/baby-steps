@@ -48,6 +48,10 @@ dependencies {
     implementation("androidx.lifecycle:lifecycle-runtime-compose:2.11.0")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.10.2")
     implementation("com.google.mediapipe:tasks-audio:1.0.0")
+    // Nursery camera live view (RTSP straight off the home network): NurseryLive.kt.
+    implementation("androidx.media3:media3-exoplayer:1.6.1")
+    implementation("androidx.media3:media3-exoplayer-rtsp:1.6.1")
+    implementation("androidx.media3:media3-ui:1.6.1")
     testImplementation("junit:junit:4.13.2")
     // android.jar's org.json is a stub on the JVM; tests need the real thing.
     testImplementation("org.json:json:20250517")

@@ -785,6 +785,15 @@ stays on the phone.
   records. Suggested events built from them (a likely cry, a quiet window that
   might be sleep) belong in the app and must read as suggestions. The phone
   makes no sleep, mood or movement claim; the parser refuses one.
+- **Nursery camera live view (Android only, 2026-11-22).** A camera button in
+  the app header (`care/ui/NurseryLive.kt`) plays the camera's RTSP stream with
+  Media3 straight off the home network: video and sound never touch the Pi, and
+  the camera is internet-blocked, so it works on home Wi-Fi only. The address
+  (with its login) is set per phone in Settings → Nursery camera and kept in
+  private prefs; the button shows only once it is set. Android 17 needs the
+  runtime `ACCESS_LOCAL_NETWORK` permission for any LAN connection, which the
+  view requests. The PWA has no live view (deliberate: it is reachable from the
+  internet through Funnel).
 - **Camera sensors may claim sight (2026-11-22).** A nursery camera (the
   HomeLab analyzer, enrolled as a `nursery` native device) sends two more
   kinds through the internal backend's `nursery-delivery` only: `motion`

@@ -105,6 +105,7 @@ fun CareApp(nursery: @Composable () -> Unit) {
         var deleting by remember { mutableStateOf<CareEvent?>(null) }
         val scope=rememberCoroutineScope()
         var syncing by remember { mutableStateOf(false) }
+        var live by rememberSaveable { mutableStateOf(false) }
         val snackbar=remember { SnackbarHostState() }
 
         LaunchedEffect(refused) { refused?.let { snackbar.showSnackbar("Not saved: $it"); CareRepository.clearRefused() } }
@@ -131,9 +132,10 @@ fun CareApp(nursery: @Composable () -> Unit) {
                     openLog={ if(!state.caregiver) { logFilter=it; tab=Tab.LOG } },openDetail={ detail=it },navigate={ tab=it },
                     caregiver=state.caregiver,actorId=state.actorProfileId,selectProfile={ activeId=it; prefs.activeProfileId=it },logSleep={ s,e -> editing=null; preset=s to e; addType=EventType.SLEEP })
 
-                Header(active,profile,syncing,ui.selectProfile,{ ui.navigate(Tab.HOME) }) {
+                Header(active,profile,syncing,ui.selectProfile,{ ui.navigate(Tab.HOME) },onLive=if(!state.caregiver && NurseryCamera(context).configured) ({ live=true }) else null) {
                     if(!syncing) scope.launch { syncing=true; try { CareRepository.flush(context); CareRepository.refresh(context) } finally { syncing=false } }
                 }
+                if(live) NurseryLiveDialog { live=false }
                 SyncBanner(state)
                 // Each screen, for each person, opens at its top.
                 val scroll=remember(view,profile.id) { androidx.compose.foundation.ScrollState(0) }
@@ -169,7 +171,7 @@ fun CareApp(nursery: @Composable () -> Unit) {
 
 
 @Composable
-private fun Header(active: List<Profile>,profile: Profile,syncing: Boolean,onSelect: (String) -> Unit,onHome: () -> Unit,onSync: () -> Unit) {
+private fun Header(active: List<Profile>,profile: Profile,syncing: Boolean,onSelect: (String) -> Unit,onHome: () -> Unit,onLive: (() -> Unit)?,onSync: () -> Unit) {
     val p=LocalPalette.current
     Row(Modifier.fillMaxWidth().padding(horizontal=16.dp,vertical=10.dp),verticalAlignment=Alignment.CenterVertically) {
         Image(painterResource(R.mipmap.ic_launcher_foreground),"BabySteps home",Modifier.size(40.dp).clip(Radius).background(p.panel).clickable(onClick=onHome))
@@ -185,6 +187,8 @@ private fun Header(active: List<Profile>,profile: Profile,syncing: Boolean,onSel
             }
         } else Spacer(Modifier.weight(1f))
         Spacer(Modifier.width(6.dp))
+        // The nursery camera's live view, once this phone has its address (Settings → Nursery camera).
+        if(onLive!=null) IconAction(Lucide.video,"Nursery live view",tint=p.blue500,onClick=onLive)
         if(syncing) Box(Modifier.size(40.dp),contentAlignment=Alignment.Center) { CircularProgressIndicator(Modifier.size(20.dp),strokeWidth=2.dp) }
         else IconAction(Lucide.refresh,"Sync now",onClick=onSync)
     }

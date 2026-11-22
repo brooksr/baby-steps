@@ -83,6 +83,7 @@ fun SettingsScreen(ui: Ui,state: CareRepository.State) {
 
     Heading("Settings","Family profiles and app preferences.",level=1)
     SecondaryButton("Sign-in & account",icon=Lucide.userRound) { ui.navigate(Tab.ACCOUNT) }
+    if(!ui.caregiver) NurseryCameraSettings()
     Panel {
         val theme by DevicePrefs.theme.collectAsState()
         Heading("Appearance")
