@@ -18,6 +18,8 @@ data class NurseryStats(
     val reportAge: Long?,
     val inBed: Long?,
     val asleep: Long?,
+    /** Not asleep: seconds since the camera saw the last sleep end. */
+    val wokeAgo: Long?=null,
     /** Asleep: how long this sleep took to come. In bed and awake: how long so far. */
     val settle: Long?,
     val settling: Boolean,
@@ -72,6 +74,7 @@ data class NurseryStats(
             reportAge = o.long("report_age"),
             inBed = o.long("in_bed"),
             asleep = o.long("asleep"),
+            wokeAgo = o.long("woke_ago"),
             settle = o.long("settle"),
             settling = o.optBoolean("settling"),
             crying = o.optBoolean("crying"),

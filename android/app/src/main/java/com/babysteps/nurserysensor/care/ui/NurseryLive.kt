@@ -51,6 +51,8 @@ import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import com.babysteps.nurserysensor.nursery.LevelMeter
 import com.babysteps.nurserysensor.nursery.NurseryPlayer
+import com.babysteps.nurserysensor.nursery.LoggedSleep
+import com.babysteps.nurserysensor.care.domain.Dates
 import com.babysteps.nurserysensor.nursery.NurseryStats
 import kotlinx.coroutines.delay
 import java.util.Locale
@@ -120,7 +122,7 @@ class NurseryCamera(context: Context) {
 
 @OptIn(UnstableApi::class)
 @Composable
-fun NurseryLiveDialog(onClose: () -> Unit) {
+fun NurseryLiveDialog(logged: LoggedSleep?=null,name: String?=null,onSuggestion: ((LoggedSleep.Suggestion) -> Unit)?=null,onClose: () -> Unit) {
     val context=LocalContext.current
     val camera=remember { NurseryCamera(context) }
     val hd=remember { camera.hd }
@@ -197,7 +199,7 @@ fun NurseryLiveDialog(onClose: () -> Unit) {
                 } else if(buffering) CircularProgressIndicator(Modifier.align(Alignment.Center),color=Color.White)
                 // Landscape: a card in the corner, so the stats don't cover most of a short, wide picture.
                 val wide=LocalConfiguration.current.orientation==Configuration.ORIENTATION_LANDSCAPE
-                if(details) LiveDetails(camera.statsUrl,feed,if(wide) Modifier.align(Alignment.BottomEnd).navigationBarsPadding().padding(12.dp).width(400.dp)
+                if(details) LiveDetails(camera.statsUrl,feed,logged,name,onSuggestion,if(wide) Modifier.align(Alignment.BottomEnd).navigationBarsPadding().padding(12.dp).width(400.dp)
                     .clip(RoundedCornerShape(16.dp)).background(Color.Black.copy(alpha=0.6f)) else Modifier.align(Alignment.BottomCenter).fillMaxWidth()
                     .background(Brush.verticalGradient(listOf(Color.Transparent,Color.Black.copy(alpha=0.75f)))).navigationBarsPadding(),compact=wide)
             }
@@ -270,7 +272,7 @@ private fun rememberStatsFeed(statsUrl: String): StatsFeed {
 }
 
 @Composable
-private fun LiveDetails(statsUrl: String,feed: StatsFeed,modifier: Modifier,compact: Boolean=false) {
+private fun LiveDetails(statsUrl: String,feed: StatsFeed,logged: LoggedSleep?,name: String?,onSuggestion: ((LoggedSleep.Suggestion) -> Unit)?,modifier: Modifier,compact: Boolean=false) {
     val stats=feed.stats
     val fetchedAt=feed.fetchedAt
     val unreachable=feed.unreachable
@@ -293,6 +295,7 @@ private fun LiveDetails(statsUrl: String,feed: StatsFeed,modifier: Modifier,comp
                     else -> ""
                 },style=body(13,600),color=Color.White.copy(alpha=0.8f))
             }
+            if(logged!=null) LoggedLine(logged,s,name,java.time.Instant.ofEpochMilli(now),onSuggestion)
             Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween) {
                 Kpi("In bed",NurseryStats.duration(live(s.inBed)))
                 Kpi("Asleep",NurseryStats.duration(live(s.asleep)))
@@ -310,6 +313,27 @@ private fun LiveDetails(statsUrl: String,feed: StatsFeed,modifier: Modifier,comp
             if(!compact || s.video!="ok") Text(if(s.video!="ok") "Camera picture ${if(s.video=="dark") "too dark to judge" else "not reaching the analyzer"} · report ${since}s old"
                  else "Report ${(s.reportAge ?: 0)+since}s behind the camera · updates every 5 s",
                 style=body(11),color=Color.White.copy(alpha=0.6f))
+        }
+    }
+}
+
+/** What the log says (asleep since / awake since), and, when the camera has disagreed for a while, a button that opens the sleep form filled in. */
+@Composable
+private fun LoggedLine(logged: LoggedSleep,stats: NurseryStats,name: String?,now: java.time.Instant,onSuggestion: ((LoggedSleep.Suggestion) -> Unit)?) {
+    val since=logged.asleepSince
+    val text=when {
+        since!=null -> "Logged asleep · ${Dates.clock(since)} · ${Dates.duration(Dates.minutesBetween(since,now))}"
+        logged.wokeAt!=null -> "Logged awake · since ${Dates.clock(logged.wokeAt)}"
+        else -> "No sleep logged yet"
+    }
+    val suggestion=onSuggestion?.let { logged.suggest(stats,now) }
+    Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(10.dp)) {
+        Text(text,Modifier.weight(1f,fill=false),style=body(13,600),color=Color.White.copy(alpha=0.85f))
+        if(suggestion!=null && onSuggestion!=null) OutlinedButton({ onSuggestion(suggestion) },contentPadding=PaddingValues(horizontal=12.dp,vertical=4.dp)) {
+            Text(when(suggestion) {
+                is LoggedSleep.LogSleep -> "Log ${name ?: "him"} asleep · ${Dates.clock(suggestion.start)}"
+                is LoggedSleep.LogWake -> "Log ${name ?: "him"} awake · ${Dates.clock(suggestion.end)}"
+            },style=body(13,700),color=Color.White)
         }
     }
 }

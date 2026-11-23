@@ -35,6 +35,8 @@ import com.babysteps.nurserysensor.care.data.CareRepository
 import com.babysteps.nurserysensor.care.data.DevicePrefs
 import com.babysteps.nurserysensor.care.domain.Dates
 import com.babysteps.nurserysensor.care.domain.Family
+import com.babysteps.nurserysensor.care.domain.Summary
+import com.babysteps.nurserysensor.nursery.LoggedSleep
 import com.babysteps.nurserysensor.care.domain.Reference
 import com.babysteps.nurserysensor.care.model.CareEvent
 import com.babysteps.nurserysensor.care.model.EventType
@@ -149,7 +151,25 @@ fun CareApp(nursery: @Composable () -> Unit) {
                 Header(active,profile,syncing || polling,state.offline,ui.selectProfile,{ ui.navigate(Tab.HOME) },onLive=if(!state.caregiver && NurseryCamera(context).configured) ({ live=true }) else null) {
                     if(!syncing) scope.launch { syncing=true; try { CareRepository.flush(context); CareRepository.refresh(context) } finally { syncing=false } }
                 }
-                if(live) NurseryLiveDialog { live=false }
+                if(live) {
+                    // The live view is about the baby, even with a parent's profile open: the first child.
+                    val child=if(profile.isChild) profile else tracker.profiles.firstOrNull { it.isChild }
+                    val childEvents=child?.let { tracker.eventsFor(it.id) }.orEmpty()
+                    val timer=child?.let { prefs.timers(it.id)[EventType.SLEEP] }
+                    val open=Summary.activeSleep(childEvents)
+                    val logged=child?.let { LoggedSleep(timer ?: open?.start,Summary.last(childEvents) { it.type==EventType.SLEEP }?.end) }
+                    NurseryLiveDialog(logged,child?.firstName,onSuggestion=if(state.caregiver || child==null) null else ({ suggestion ->
+                        // Opens the usual sleep form, filled in from the camera; nothing is saved until someone taps Save.
+                        live=false
+                        if(profile.id!=child.id) { activeId=child.id; prefs.activeProfileId=child.id }
+                        when(suggestion) {
+                            is LoggedSleep.LogSleep -> { editing=null; preset=suggestion.start to null; addType=EventType.SLEEP }
+                            // An open entry is ended in place; a running timer becomes an entry (saving clears the timer).
+                            is LoggedSleep.LogWake -> if(timer==null && open!=null) { addType=null; editing=open; preset=open.start to suggestion.end }
+                                else { editing=null; preset=(timer ?: suggestion.end) to suggestion.end; addType=EventType.SLEEP }
+                        }
+                    })) { live=false }
+                }
                 SyncBanner(state)
                 // Each tab keeps its scroll for each person (`useTabScroll`): one not visited yet opens at its top.
                 val scroll=scrolls.getOrPut("${view.key}:${profile.id}") { androidx.compose.foundation.ScrollState(0) }

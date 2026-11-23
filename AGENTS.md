@@ -808,6 +808,12 @@ stays on the phone.
   an estimate of how far behind live it is (buffer + camera), and KPIs from the
   home server's analyzer (HomeLab `cameras/analyzer`, read-only `GET /live` on
   the LAN, `NurseryStats.kt`): in bed, asleep, time to settle, last 12 h totals.
+  Under the headline the live view shows what the **log** says (asleep since /
+  awake since, from a running timer or an open entry), and when the camera has
+  disagreed for 5 minutes (`nursery/LoggedSleep.kt`, `/live`'s `asleep` and
+  `woke_ago`) a button opens the usual sleep form filled in: a new sleep from
+  the camera's start, or the open entry/timer ended at the camera's wake. Nothing
+  is saved until someone taps Save, and nothing is offered when the camera can't see.
   That address is per phone (Settings → Nursery camera) and is plain HTTP, so
   `res/xml/network_security_config.xml` allows cleartext for that one LAN host
   only. These numbers are the camera's guesses for watching live; they are
