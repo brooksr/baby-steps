@@ -119,9 +119,9 @@ class NurseryCamera(context: Context) {
 fun NurseryLiveDialog(onClose: () -> Unit) {
     val context=LocalContext.current
     val camera=remember { NurseryCamera(context) }
-    var hd by remember { mutableStateOf(camera.hd) }
+    val hd=remember { camera.hd }
     var muted by remember { mutableStateOf(NurseryPlayer.muted) }
-    var filtered by remember { mutableStateOf(camera.noiseFilter.also { NurseryPlayer.noiseFilter.enabled=it }) }
+    LaunchedEffect(Unit) { NurseryPlayer.noiseFilter.enabled=camera.noiseFilter }
     val failed by NurseryPlayer.failed.collectAsState()
     var buffering by remember { mutableStateOf(true) }
     var details by remember { mutableStateOf(true) }
@@ -195,22 +195,15 @@ fun NurseryLiveDialog(onClose: () -> Unit) {
             }
             Row(Modifier.align(Alignment.TopCenter).fillMaxWidth().background(Brush.verticalGradient(listOf(Color.Black.copy(alpha=0.6f),Color.Transparent)))
                     .statusBarsPadding().padding(12.dp),verticalAlignment=Alignment.CenterVertically) {
-                Column(Modifier.weight(1f)) {
-                    Text("Nursery · live",style=body(16,700),color=Color.White)
-                    if(camera.configured && local) LiveDelay()
-                }
+                // No title: the picture says what this is. Quality and the noise filter are in Settings → Nursery camera.
+                Box(Modifier.weight(1f)) { if(camera.configured && local) LiveDelay() }
                 if(camera.configured) {
                     if(view!=null || zoom) TextButton({ zoom=!zoom; camera.zoom=zoom }) { Text(if(zoom) "Room" else "Zoom",style=body(14,700),color=Color.White) }
                     // The head-up turn is a guess; a tap turns it a quarter and is remembered.
                     if(zoom && view!=null) IconButton({ turnOffset=(turnOffset+90)%360; camera.turnOffset=turnOffset }) { Icon(Lucide.rotateCw,"Turn the picture",tint=Color.White) }
-                    TextButton({ hd=!hd; camera.hd=hd }) { Text(if(hd) "HD" else "SD",style=body(14,700),color=Color.White) }
-                    // Turns down the white-noise machine; dimmed when off.
-                    TextButton({ filtered=!filtered; camera.noiseFilter=filtered; NurseryPlayer.noiseFilter.enabled=filtered }) {
-                        Text("Filter",style=body(14,700),color=Color.White.copy(alpha=if(filtered) 1f else 0.5f))
-                    }
                     IconButton({ muted=!muted; NurseryPlayer.muted=muted }) { Icon(if(muted) Lucide.volumeOff else Lucide.volume,if(muted) "Unmute" else "Mute",tint=Color.White) }
                 }
-                TextButton(close) { Text("Close",style=body(14,700),color=Color.White) }
+                IconButton(close) { Icon(Lucide.x,"Close",tint=Color.White) }
             }
         }
     }
@@ -233,10 +226,15 @@ fun NurseryLiveDialog(onClose: () -> Unit) {
 @Composable
 private fun LiveDelay() {
     var ms by remember { mutableStateOf<Long?>(null) }
-    LaunchedEffect(Unit) { while(true) { ms=NurseryPlayer.bufferedMs(); delay(1_000) } }
-    val text=ms?.let { "≈ ${String.format(Locale.US,"%.1f",(it+CAMERA_DELAY_MS)/1000.0)} s behind live" } ?: "connecting…"
+    var playing by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) { while(true) { val b=NurseryPlayer.bufferedMs(); playing=b!=null; ms=b?.let(::sensibleBufferMs); delay(1_000) } }
+    // Media3 sometimes reports an unknown buffer as a huge number (seen: "9223372036661 s behind"); then say nothing.
+    val text=ms?.let { "≈ ${String.format(Locale.US,"%.1f",(it+CAMERA_DELAY_MS)/1000.0)} s behind live" } ?: if(playing) return else "connecting…"
     Text(text,style=body(12,600),color=Color.White.copy(alpha=0.75f))
 }
+
+/** How far ahead the player has buffered, or null when Media3 reports nonsense (unknown is a huge or negative number). */
+internal fun sensibleBufferMs(ms: Long): Long?=ms.takeIf { it in 0..60_000 }
 
 /** Sound bars and the analyzer's KPIs over the bottom of the picture; tap the picture to hide them. */
 /** The analyzer's latest report, polled every 5 s while the live view is on screen (not while only the sound plays). */
@@ -345,6 +343,8 @@ fun NurseryCameraSettings() {
     var url by remember { mutableStateOf(camera.url) }
     var stats by remember { mutableStateOf(camera.statsUrl) }
     var sensorTab by remember { mutableStateOf(camera.sensorTab) }
+    var hd by remember { mutableStateOf(camera.hd) }
+    var filter by remember { mutableStateOf(camera.noiseFilter) }
     val p=LocalPalette.current
     Panel {
         Heading("Nursery camera",level=2)
@@ -357,6 +357,20 @@ fun NurseryCameraSettings() {
         Row(horizontalArrangement=Arrangement.spacedBy(8.dp)) {
             Button({ camera.url=url; camera.statsUrl=stats }) { Text("Save") }
             if(camera.configured) TextButton({ camera.url=""; url="" }) { Text("Remove",color=p.danger) }
+        }
+        Row(verticalAlignment=Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text("Full resolution (HD)",style=body(14,600))
+                Muted("Sharper picture, more Wi-Fi and battery. Off uses the lighter sub-stream.",size=12)
+            }
+            Switch(hd,{ hd=it; camera.hd=it })
+        }
+        Row(verticalAlignment=Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text("Filter background noise",style=body(14,600))
+                Muted("Turns down the white-noise machine in the live sound so cries stand out.",size=12)
+            }
+            Switch(filter,{ filter=it; camera.noiseFilter=it; NurseryPlayer.noiseFilter.enabled=it })
         }
         Row(verticalAlignment=Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {

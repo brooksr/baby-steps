@@ -801,7 +801,7 @@ stays on the phone.
   lock screen. Closing the view (or the notification's Stop) ends it. The sound
   goes through `NoiseFilter` (`nursery/Denoiser.kt`, spectral subtraction): it
   learns the white-noise machine's steady floor per frequency band and turns it
-  down by up to 20 dB, so cries and fussing stand out; the header's **Filter**
+  down by up to 20 dB, so cries and fussing stand out; Settings → Nursery camera
   switches it (on by default, per phone) and the sound bars read the unfiltered
   stream. Over the
   picture: sound bars (`LevelMeter`, a Media3 audio processor, before volume; they read loudness above the learned background, `Background`, so they stay flat on the white-noise machine alone),

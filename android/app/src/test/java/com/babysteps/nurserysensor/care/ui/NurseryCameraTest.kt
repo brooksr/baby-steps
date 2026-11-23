@@ -14,4 +14,10 @@ class NurseryCameraTest {
     @Test fun leavesAnotherPathAlone() {
         assertEquals("rtsp://cam/live",NurseryCamera.streamUrl("rtsp://cam/live",hd=false))
     }
+
+    @Test fun ignoresMedia3sUnknownBuffer() {
+        assertEquals(1200L,sensibleBufferMs(1200))
+        assertEquals(null,sensibleBufferMs(9_223_372_036_661_000))   // shown as "9223372036661 s behind live"
+        assertEquals(null,sensibleBufferMs(-5))
+    }
 }
