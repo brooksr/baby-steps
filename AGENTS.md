@@ -869,7 +869,7 @@ stays on the phone.
   14 days (half-life 3 days), overlapping entries merged, window ±15–60 min. It
   declines under 3 samples and once the window is a whole typical stretch
   stale. A reading of the log, never advice about when a baby should sleep.
-  Not yet ported to Kotlin (see docs/BABYSTEPS_APP.md).
+  Ported to Kotlin as `SleepPrediction` in `domain/Care.kt`.
 - **The bottom nav is pinned flush to the screen's bottom edge**; the home
   indicator inset is padding inside the bar (`viewport-fit=cover` in
   `index.html` is what makes `env(safe-area-inset-bottom)` non-zero).

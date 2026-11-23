@@ -12,6 +12,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -21,6 +22,7 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.babysteps.nurserysensor.care.domain.BabyNights
 import com.babysteps.nurserysensor.care.domain.Checkup
 import com.babysteps.nurserysensor.care.domain.DateRange
@@ -43,17 +45,6 @@ private fun calendarPeriod(p: String)=p=="checkup" || p=="custom"
 private fun scopeLabel(p: String)=when(p) { "day" -> "today"; "checkup" -> "since last check-up"; "custom" -> "selected range"; else -> "this $p" }
 
 private fun stat(points: List<FirstYear.Point>,sel: (FirstYear.Point) -> Double?)=FirstYear.dayStats(points.mapNotNull { p -> sel(p)?.let { p.dateKey to it } })
-
-/** Averages groups of days down to at most `maxBars`, so a year still fits a card. */
-private fun sample(values: List<Bar>,maxBars: Int): List<Bar> {
-    if(values.size<=maxBars) return values
-    val step=values.size.toDouble()/maxBars
-    return (0 until maxBars).map { i ->
-        val bucket=values.subList((i*step).toInt(),((i+1)*step).toInt())
-        fun avg(sel: (Bar) -> Double)=Math.round(bucket.sumOf(sel)/bucket.size*10)/10.0
-        Bar(bucket.first().label,avg { it.value },bucket.first().parts?.indices?.map { pi -> avg { it.parts?.getOrNull(pi) ?: 0.0 } })
-    }
-}
 
 private fun range(stats: FirstYear.Stats,suffix: String="")=Units.stat(stats.min,suffix).let { min -> val max=Units.stat(stats.max,suffix); if(min==max) min else "$min–$max" }
 private fun durationRange(min: Double,max: Double)=Dates.duration(min).let { a -> val b=Dates.duration(max); if(a==b) a else "$a–$b" }
@@ -90,23 +81,26 @@ fun ChildReports(ui: Ui) {
         }
     }
 
-    MiniChart("Feeds/day",EventType.FEED,analytics.feeds,recent.sumOf { it.feeds }.toDouble(),recent.map { Bar(it.dateKey,it.feeds.toDouble()) },onOpen=ui.openDetail)
-    MiniChart("Sleep/day",EventType.SLEEP,analytics.sleepHours,recent.sumOf { it.sleepMinutes }/60.0,recent.map { Bar(it.dateKey,it.sleepMinutes/60.0) },"h",onOpen=ui.openDetail)
-    MiniChart("Diapers/day",EventType.DIAPER,analytics.diapers,recent.sumOf { it.diapers }.toDouble(),recent.map { Bar(it.dateKey,it.diapers.toDouble(),listOf(it.wetDiapers.toDouble(),it.dirtyDiapers.toDouble())) },
-        partLabels=listOf("wet","dirty"),partAverages=listOf(analytics.wetDiapers.average,analytics.dirtyDiapers.average),
-        partTotals=listOf(recent.sumOf { it.wetDiapers }.toDouble(),recent.sumOf { it.dirtyDiapers }.toDouble()),onOpen=ui.openDetail)
+    // Feeds, sleep, diapers and milk per day for the last 14 logged days, all four in one card.
     val milk=analytics.milkOunces
-    MiniChart("Milk/day",EventType.PUMP,FirstYear.Stats(vol(milk.average),vol(milk.max),vol(milk.min)),recent.sumOf { vol(it.bottleOunces+it.pumpOunces) },
-        recent.map { Bar(it.dateKey,vol(it.bottleOunces+it.pumpOunces)) },milkSuffix,onOpen=ui.openDetail)
+    TrendCard(listOf(
+        { m -> MiniChart("Feeds/day",EventType.FEED,analytics.feeds,recent.sumOf { it.feeds }.toDouble(),recent.map { Bar(it.dateKey,it.feeds.toDouble()) },compact=true,modifier=m,onOpen=ui.openDetail) },
+        { m -> MiniChart("Sleep/day",EventType.SLEEP,analytics.sleepHours,recent.sumOf { it.sleepMinutes }/60.0,recent.map { Bar(it.dateKey,it.sleepMinutes/60.0) },suffix="h",compact=true,modifier=m,onOpen=ui.openDetail) },
+        { m -> MiniChart("Diapers/day",EventType.DIAPER,analytics.diapers,recent.sumOf { it.diapers }.toDouble(),recent.map { Bar(it.dateKey,it.diapers.toDouble(),listOf(it.wetDiapers.toDouble(),it.dirtyDiapers.toDouble())) },
+            partLabels=listOf("wet","dirty"),partAverages=listOf(analytics.wetDiapers.average,analytics.dirtyDiapers.average),
+            partTotals=listOf(recent.sumOf { it.wetDiapers }.toDouble(),recent.sumOf { it.dirtyDiapers }.toDouble()),compact=true,modifier=m,onOpen=ui.openDetail) },
+        { m -> MiniChart("Milk/day",EventType.PUMP,FirstYear.Stats(vol(milk.average),vol(milk.max),vol(milk.min)),recent.sumOf { vol(it.bottleOunces+it.pumpOunces) },
+            recent.map { Bar(it.dateKey,vol(it.bottleOunces+it.pumpOunces)) },suffix=milkSuffix,compact=true,modifier=m,onOpen=ui.openDetail) }))
 
     GrowthStandards(profile,events)
+
+    // Period-independent, so it sits above the control; its averages move under it.
+    NightReport(ui)
 
     // The fixed periods count back over days that logged something; the calendar ones are calendar-true.
     val count=if(period=="week") 7 else if(period=="month") 30 else analytics.points.size
     val calRange=if(period=="custom") custom else if(period=="checkup") checkup?.range else null
     val points=if(calendarPeriod(period)) calRange?.let { r -> analytics.points.filter { r.contains(it.dateKey) } }.orEmpty() else analytics.points.takeLast(count)
-    val maxBars=if(period=="week") 7 else if(period=="month") 30 else if(calendarPeriod(period)) 31 else 52
-    val sampled=points.size>maxBars
     val raw=when { period=="day" -> selected; calendarPeriod(period) -> calRange?.let { events.inRange(it) }.orEmpty()
         else -> points.firstOrNull()?.let { first -> val last=points.last().dateKey; events.filter { Dates.key(it.start) in first.dateKey..last } }.orEmpty() }
 
@@ -129,7 +123,7 @@ fun ChildReports(ui: Ui) {
     }
 
     val nightRange=when(period) { "day" -> null; "custom" -> custom; "checkup" -> checkup?.range; else -> BabyNights.recentNightsRange(events,if(period=="week") 7 else if(period=="month") 30 else 365) }
-    NightReport(ui,nightRange,scopeLabel(period))
+    NightAverages(ui,nightRange,scopeLabel(period))
 
     // Insights over the period's raw entries.
     val feeds=raw.filter { it.type==EventType.FEED }.sortedBy { it.start }
@@ -140,8 +134,10 @@ fun ChildReports(ui: Ui) {
     val rates=weights.zipWithNext { a,b -> val days=(b.start.toEpochMilli()-a.start.toEpochMilli())/86_400_000.0; if(days>0) (b.weightOz!!-a.weightOz!!)/days*7 else null }.filterNotNull()
     MetricGrid(listOf(
         Metric("Avg feed gap",if(gaps.isNotEmpty()) Dates.duration(gaps.average()) else "—",listOfNotNull(if(gaps.isNotEmpty()) "${durationRange(gaps.min(),gaps.max())} range" else null,scopeLabel(period)),EventType.FEED),
-        lags.wet.let { Metric("Feed → wet",it.averageMinutes?.let(Dates::duration) ?: "—",listOfNotNull(if(it.minMinutes!=null) "${durationRange(it.minMinutes,it.maxMinutes!!)} range" else null,if(it.samples>0) "${it.samples} feeds" else "no pairs yet"),EventType.DIAPER) },
-        lags.dirty.let { Metric("Feed → dirty",it.averageMinutes?.let(Dates::duration) ?: "—",listOfNotNull(if(it.minMinutes!=null) "${durationRange(it.minMinutes,it.maxMinutes!!)} range" else null,if(it.samples>0) "${it.samples} feeds" else "no pairs yet"),EventType.DIAPER) },
+        // One card, two waits stacked: how long after a feed the next wet and the next dirty change come.
+        listOf("Wet" to lags.wet,"Dirty" to lags.dirty).map { (label,it) -> Triple(label,it.averageMinutes?.let(Dates::duration) ?: "—",
+            listOfNotNull(if(it.minMinutes!=null) durationRange(it.minMinutes,it.maxMinutes!!) else null,if(it.samples>0) "${it.samples} feed${if(it.samples==1) "" else "s"}" else "no pairs yet").joinToString(" · ")) }
+            .let { rows -> Metric("Feed → diaper","",emptyList(),EventType.DIAPER,rows) },
         Metric("Nursing L/R",if(left+right>0) "${Math.round(left*100.0/(left+right))}% · ${Math.round(right*100.0/(left+right))}%" else "—",listOf(scopeLabel(period)),EventType.FEED),
         Metric("Weight gain",rates.lastOrNull()?.let { weightRate(it,metric) } ?: "—",listOfNotNull(if(rates.isNotEmpty() && rates.min()!=rates.max()) "${weightRate(rates.min(),metric)}–${weightRate(rates.max(),metric)} range" else null,"per week"),EventType.GROWTH),
     ),ui.openDetail)
@@ -175,11 +171,6 @@ fun ChildReports(ui: Ui) {
                 "${Units.stat(points.sumOf { it.poopLoad })} total · $tDirty change${if(tDirty!=1) "s" else ""}"),EventType.DIAPER),
             Metric("Sleep/day",Units.stat(st.sleep.average,"h"),listOf("${range(st.sleep,"h")} range","${Units.stat(points.sumOf { it.sleepMinutes }/60.0,"h")} total"),EventType.SLEEP),
             Metric("Milk/day",Units.stat(st.milk.average,milkSuffix),listOf("${range(st.milk,milkSuffix)} range","${Units.stat(tMilk,milkSuffix)} total"),EventType.PUMP)),ui.openDetail)
-        MiniChart("Feeds/day",EventType.FEED,st.feeds,points.sumOf { it.feeds }.toDouble(),sample(points.map { Bar(it.dateKey,it.feeds.toDouble()) },maxBars),sampled=sampled,onOpen=ui.openDetail)
-        MiniChart("Sleep/day",EventType.SLEEP,st.sleep,points.sumOf { it.sleepMinutes }/60.0,sample(points.map { Bar(it.dateKey,it.sleepMinutes/60.0) },maxBars),"h",sampled=sampled,onOpen=ui.openDetail)
-        MiniChart("Diapers/day",EventType.DIAPER,st.diapers,points.sumOf { it.diapers }.toDouble(),sample(points.map { Bar(it.dateKey,it.diapers.toDouble(),listOf(it.wetDiapers.toDouble(),it.dirtyDiapers.toDouble())) },maxBars),
-            partLabels=listOf("wet","dirty"),partAverages=listOf(st.wet,st.dirty),partTotals=listOf(points.sumOf { it.wetDiapers }.toDouble(),tDirty.toDouble()),sampled=sampled,onOpen=ui.openDetail)
-        MiniChart("Milk/day",EventType.PUMP,st.milk,tMilk,sample(points.map { Bar(it.dateKey,vol(it.bottleOunces+it.pumpOunces)) },maxBars),milkSuffix,sampled=sampled,onOpen=ui.openDetail)
     }
 }
 
@@ -204,37 +195,55 @@ fun GrowthStandards(profile: Profile,events: List<CareEvent>) {
     fun convert(metric: Growth.Metric,value: Double)=if(profile.metric) value else if(metric!=Growth.Metric.WEIGHT) value/Units.CM_PER_IN else (value/Units.KG_PER_OZ).let { if(profile.ouncesOnly) it else it/16 }
     fun unit(metric: Growth.Metric)=if(profile.metric) (if(metric==Growth.Metric.WEIGHT) "kg" else "cm") else if(metric!=Growth.Metric.WEIGHT) "in" else if(profile.ouncesOnly) "oz" else "lb"
 
+    val amber=if(p.dark) Color(0xFFF4C95D) else Color(0xFFB26A00)
+    val green=if(p.dark) Color(0xFF86C98D) else Color(0xFF3D8046)
+    val byMetric=assessments.associateBy { it.metric }
     Panel {
         Heading("Growth standards","WHO $sex · ${measurements.size} measurement${if(measurements.size==1) "" else "s"}")
-        Disclosure("Age comparison & reference notes") {
-            if(showCorrected) Segmented(listOf(false to "Actual age",true to "Corrected"),corrected,Modifier.fillMaxWidth()) { corrected=it }
-            if(profile.gender!="boy" && profile.gender!="girl") Muted("Using the boys’ WHO reference. Set sex in Settings to choose the matching curves.")
-            if(showCorrected && g!=null) Muted("Born at ${g.label}. Corrected age subtracts ${g.correctionDays} days.")
-            Muted("WHO reference bands are informational. Discuss concerns with your pediatrician.")
+        // WHO publishes boys' and girls' tables only: with no sex recorded, say the boys' curves stand in.
+        if(profile.gender!="boy" && profile.gender!="girl") Muted("WHO growth standards are published for boys and girls, so these bands use the boys’ reference. Set ${profile.firstName}’s sex in Settings to compare against the matching curves.")
+        if(showCorrected) Disclosure("Age comparison") {
+            Segmented(listOf(false to "Actual age",true to "Corrected"),corrected,Modifier.fillMaxWidth()) { corrected=it }
+            Muted("Born at ${g.label}${if(g.latePreterm) " (late preterm)" else " (preterm)"} — corrected age subtracts ${g.correctionDays} days. "+
+                if(useCorrected) "Comparing against babies at the same developmental age." else "Comparing against full-term babies with the same birthday.")
         }
         if(assessments.isEmpty()) EmptyState("Add a growth entry (weight, length, or head) to see how ${profile.firstName} compares.")
-        assessments.forEach { a ->
-            val color=when(a.band) { "below", "above" -> p.danger; else -> if(p.dark) Color(0xFF86C98D) else Color(0xFF3D8046) }
-            Column(Modifier.fillMaxWidth().clip(Radius).background(p.panelBlue).border(1.dp,p.line,Radius).padding(12.dp),verticalArrangement=Arrangement.spacedBy(3.dp)) {
-                Row(verticalAlignment=Alignment.CenterVertically) {
-                    Ink(a.label,Modifier.weight(1f))
-                    Text(when(a.band) { "below" -> "Below range"; "above" -> "Above range"; else -> "On track" },Modifier.clip(RoundedCornerShape(999.dp)).background(color.copy(alpha=0.14f)).padding(horizontal=10.dp,vertical=3.dp),style=body(12,800),color=color)
+        // One column per metric: the latest reading over its own narrow WHO chart.
+        // Top-aligned rather than intrinsic-height: a wrapped pill makes FlowRow under-report its height.
+        Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(6.dp),verticalAlignment=Alignment.Top) {
+            listOf(Growth.Metric.WEIGHT to "Weight",Growth.Metric.LENGTH to "Length",Growth.Metric.HEAD to "Head").forEach { (metric,label) ->
+                val a=byMetric[metric]
+                val edge=if(a!=null && a.band!="within") amber else p.tint(EventType.GROWTH)
+                Column(Modifier.weight(1f).clip(Radius).background(p.panel).border(1.dp,p.line,Radius)
+                    .drawBehind { drawRect(edge,size=Size(size.width,3.dp.toPx())) }.padding(start=6.dp,end=6.dp,top=11.dp,bottom=8.dp),verticalArrangement=Arrangement.spacedBy(6.dp)) {
+                    Row(verticalAlignment=Alignment.Bottom) { Text(label,Modifier.weight(1f),style=display(15),color=p.ink,maxLines=1); Text(unit(metric),style=body(12,700),color=p.muted) }
+                    if(a!=null) {
+                        Text(show(metric,a.value),style=body(15,800).copy(lineHeight=17.sp),color=p.ink)
+                        ChipRow {
+                            Text("P${a.percentile}",style=body(13,800),color=p.ink)
+                            val pill=if(a.band=="within") green else p.danger
+                            Text(when(a.band) { "below" -> "Below range"; "above" -> "Above range"; else -> "On track" },Modifier.clip(RoundedCornerShape(999.dp)).background(pill.copy(alpha=0.14f)).padding(horizontal=6.dp,vertical=1.dp),
+                                style=body(10,800),color=pill,maxLines=1)
+                        }
+                    } else Text("No reading yet",style=body(12,700),color=p.muted)
+                    GrowthChart(standards.getValue(metric),Growth.plots(measurements,metric),maxAge,useCorrected) { convert(metric,it) }
+                    // `.reference-details` in a narrow column: a small summary link, not a full-width button.
+                    if(a!=null) {
+                        var open by rememberSaveable(metric) { mutableStateOf(false) }
+                        Row(Modifier.clip(Radius).clickable { open=!open }.padding(vertical=4.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(2.dp)) {
+                            androidx.compose.material3.Icon(if(open) Lucide.chevronDown else Lucide.chevronRight,null,tint=p.blue700,modifier=Modifier.size(14.dp))
+                            Text("Reference",style=body(12,700),color=p.blue700)
+                        }
+                        if(open) {
+                            Muted("Median ${show(metric,a.standard.median)} (range ${show(metric,a.standard.p2)}–${show(metric,a.standard.p98)})",size=11)
+                            Muted("Estimated P${actual[metric]?.percentile} actual age"+if(showCorrected) " · P${correctedMap[metric]?.percentile} corrected age" else "",size=11)
+                        }
+                    }
                 }
-                Ink("${show(a.metric,a.value)} · P${a.percentile}",size=17,weight=800)
-                Muted("Median ${show(a.metric,a.standard.median)} · range ${show(a.metric,a.standard.p2)}–${show(a.metric,a.standard.p98)}",size=12)
-
             }
         }
-    }
-    listOf(Growth.Metric.WEIGHT,Growth.Metric.LENGTH,Growth.Metric.HEAD).forEach { metric ->
-        val standard=standards.getValue(metric)
-        val plots=Growth.plots(measurements,metric)
-        Panel {
-            Row { Text(standard.label,Modifier.weight(1f),style=display(17),color=p.ink); Text(unit(metric),style=display(17),color=p.ink) }
-            GrowthChart(standard,plots,maxAge,useCorrected) { convert(metric,it) }
-            if(useCorrected) Disclosure("Chart age comparison") { Row(horizontalArrangement=Arrangement.spacedBy(12.dp)) { Dot(p.blue700); Muted("Actual age",size=12); Dot(p.accentStrong); Muted("Corrected age",size=12) } }
-            Row { Muted("WHO -2 SD…+2 SD band",Modifier.weight(1f),12); Muted("${plots.size} plotted",size=12) }
-        }
+        Muted("Shaded: WHO −2 to +2 SD · line: median${if(useCorrected) " · purple dots: corrected age" else ""}",size=12)
+        Muted("WHO reference bands are informational. Discuss concerns with your pediatrician.",size=12)
     }
 }
 
@@ -243,8 +252,8 @@ fun GrowthStandards(profile: Profile,events: List<CareEvent>) {
 private fun GrowthChart(standard: Growth.Standard,plots: List<Growth.Plot>,maxAgeMonths: Double,showCorrected: Boolean,convert: (Double) -> Double) {
     val p=LocalPalette.current
     val text=rememberTextMeasurer()
-    val label=body(10,600).copy(color=p.muted)
-    Canvas(Modifier.fillMaxWidth().aspectRatio(1.6f)) {
+    val label=body(9,600).copy(color=p.muted)
+    Canvas(Modifier.fillMaxWidth().aspectRatio(160f/150f)) {
         val last=standard.points.last().month
         val chartMax=minOf(maxAgeMonths,last)
         val pts=standard.points.filter { it.month<=chartMax }.toMutableList()
@@ -257,7 +266,7 @@ private fun GrowthChart(standard: Growth.Standard,plots: List<Growth.Plot>,maxAg
         var lo=minOf(pts.minOf { convert(it.p2) },values.minOrNull() ?: Double.MAX_VALUE)
         var hi=maxOf(pts.maxOf { convert(it.p98) },values.maxOrNull() ?: -Double.MAX_VALUE)
         val pad=(hi-lo)*0.08; lo-=pad; hi+=pad
-        val left=34.dp.toPx(); val right=8.dp.toPx(); val top=12.dp.toPx(); val bottom=24.dp.toPx()
+        val left=26.dp.toPx(); val right=4.dp.toPx(); val top=8.dp.toPx(); val bottom=16.dp.toPx()
         fun x(m: Double)=(left+(m-minMonth)/(maxMonth-minMonth).let { if(it==0.0) 1.0 else it }*(size.width-left-right)).toFloat()
         fun y(v: Double)=(top+(1-(v-lo)/(hi-lo).let { if(it==0.0) 1.0 else it })*(size.height-top-bottom)).toFloat()
         val band=Path().apply { pts.forEachIndexed { i,pt -> if(i==0) moveTo(x(pt.month),y(convert(pt.p98))) else lineTo(x(pt.month),y(convert(pt.p98))) }
@@ -268,11 +277,12 @@ private fun GrowthChart(standard: Growth.Standard,plots: List<Growth.Plot>,maxAg
         fun label(t: String,at: Offset,end: Boolean=false,mid: Boolean=false) { val m=text.measure(t,label)
             drawText(m,topLeft=Offset(if(end) at.x-m.size.width else if(mid) at.x-m.size.width/2 else at.x,at.y-m.size.height/2)) }
         listOf(lo,(lo+hi)/2,hi).forEach { v -> label(Units.number(v,if(v<10) 1 else 0),Offset(left-4.dp.toPx(),y(v)),end=true) }
-        listOf(minMonth,maxMonth/2,maxMonth).forEach { m -> label("${Units.number(m,1)}m",Offset(x(m),size.height-8.dp.toPx()),mid=true) }
+        label("${Units.number(minMonth,1)}m",Offset(x(minMonth),size.height-6.dp.toPx()))
+        label("${Units.number(maxMonth,1)}m",Offset(x(maxMonth),size.height-6.dp.toPx()),end=true)
         plots.forEach { pl -> val v=convert(pl.value)
             if(showCorrected) { drawLine(p.accentStrong.copy(alpha=0.5f),Offset(x(pl.correctedAgeMonths),y(v)),Offset(x(pl.ageMonths),y(v)),1.5.dp.toPx())
-                drawCircle(p.accentStrong,3.5.dp.toPx(),Offset(x(pl.correctedAgeMonths),y(v))) }
-            drawCircle(p.blue700,3.5.dp.toPx(),Offset(x(pl.ageMonths),y(v)))
+                drawCircle(p.accentStrong,2.75.dp.toPx(),Offset(x(pl.correctedAgeMonths),y(v))) }
+            drawCircle(p.blue700,2.75.dp.toPx(),Offset(x(pl.ageMonths),y(v)))
         }
     }
 }
@@ -290,46 +300,58 @@ private fun FeedClockSection(events: List<CareEvent>,scope: String) {
         Ink(if(report.feeds==0) "$scopeCap: no feeds logged." else "$scopeCap: ${feeds(report.feeds)}${if(report.days==1) "" else " across ${report.days} days"}${report.busiest?.let { ", most often around ${it.label}" } ?: ""}.",size=14,weight=500)
     }
     if(report.feeds==0) return
-    ClockChart("Feeds by time of day",report.busiest?.label ?: "—","busiest · ${feeds(report.feeds)}",report.bands,{ it.feeds.toDouble() },{ "${it.toInt()}" },
-        { b -> b.feedsPerDay?.let { "${feeds(b.feeds)} · ${Units.stat(it)}/day" } ?: feeds(b.feeds) },
-        "Busiest ${report.busiest?.label ?: "—"}" to (report.busiest?.feedsPerDay?.let { "${Units.stat(it)}/day" } ?: "per day —"))
-    ClockChart("Feed length by time",report.averageMinutes?.let(Dates::duration) ?: "—","avg feed · ${report.timed} of ${report.feeds} timed",report.bands,{ it.averageMinutes },{ Dates.duration(it) },
-        { b -> if(b.averageMinutes==null) "no timed feeds" else "${Dates.duration(b.averageMinutes)} avg${durationRange(b.minMinutes!!,b.maxMinutes!!).let { r -> if(r.contains('–')) " · $r" else "" }} · ${b.timed} timed" },
-        "Longest ${report.longest?.label ?: "—"}" to "Shortest ${report.shortest?.label ?: "—"}")
+    ClockChart(report)
 }
 
+/**
+ * `FeedClock`'s one chart for both questions: the bar is how many feeds started in a band, and the dark mark
+ * across it is how long those feeds ran on average, on its own scale. A band nobody timed has no mark.
+ */
 @Composable
-private fun ClockChart(title: String,headline: String,note: String,bands: List<FeedClock.Band>,valueOf: (FeedClock.Band) -> Double?,format: (Double) -> String,
-    readout: (FeedClock.Band) -> String,stats: Pair<String,String>) {
+private fun ClockChart(report: FeedClock.Report) {
     val p=LocalPalette.current
+    val bands=report.bands
     var active by remember(bands.size) { mutableStateOf<Int?>(null) }
-    val max=maxOf(1.0,bands.maxOf { valueOf(it) ?: 0.0 })
+    val maxCount=maxOf(1,bands.maxOf { it.feeds })
+    val maxLength=maxOf(1.0,bands.maxOf { it.averageMinutes ?: 0.0 })
     val labelled=bands.size<=12
+    fun feeds(n: Int)="$n feed${if(n==1) "" else "s"}"
+    fun count(b: FeedClock.Band)=b.feedsPerDay?.let { "${feeds(b.feeds)} · ${Units.stat(it)}/day" } ?: feeds(b.feeds)
+    fun length(b: FeedClock.Band)=if(b.averageMinutes==null) "no timed feeds" else "${Dates.duration(b.averageMinutes)} avg${durationRange(b.minMinutes!!,b.maxMinutes!!).let { r -> if(r.contains('–')) " · $r" else "" }} · ${b.timed} timed"
+    val ink=p.ink
     Panel(event=EventType.FEED) {
         Row(verticalAlignment=Alignment.Bottom) {
-            Text(title,Modifier.weight(1f),style=display(17),color=p.ink)
-            Column(horizontalAlignment=Alignment.End) { Text(headline,style=display(17),color=p.ink); Muted(note,size=12) }
+            Text("Feeds & length by time of day",Modifier.weight(1f),style=display(17),color=p.ink)
+            Text(report.busiest?.label ?: "—",style=display(17),color=p.ink)
         }
+        Muted("busiest · ${feeds(report.feeds)} · ${report.averageMinutes?.let { "${Dates.duration(it)} avg, ${report.timed} of ${report.feeds} timed" } ?: "no timed feeds"}",size=12)
         Row(Modifier.fillMaxWidth().height(130.dp),horizontalArrangement=Arrangement.spacedBy(if(bands.size>12) 2.dp else 4.dp),verticalAlignment=Alignment.Bottom) {
             bands.forEachIndexed { i,b ->
-                val v=valueOf(b)
                 Column(Modifier.weight(1f).fillMaxHeight().clickable { active=i },horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.Bottom) {
-                    if(labelled) Text(v?.let(format) ?: "—",style=body(10,700),color=p.muted,maxLines=1)
+                    if(labelled) Text("${b.feeds}",style=body(10,700),color=p.muted,maxLines=1)
                     Canvas(Modifier.fillMaxWidth().weight(1f)) {
                         // An empty band draws no bar: on a clock a gap is the point.
-                        if(v!=null && v>0) { val h=size.height*maxOf(0.08,v/max).toFloat()
+                        if(b.feeds>0) { val h=size.height*maxOf(0.08,b.feeds.toDouble()/maxCount).toFloat()
                             drawRoundRect(p.tint(EventType.FEED).copy(alpha=if(active==i) 1f else 0.62f),Offset(0f,size.height-h),Size(size.width,h),CornerRadius(3.dp.toPx())) }
+                        b.averageMinutes?.let { m -> val y=size.height-(size.height*(m/maxLength)).toFloat()
+                            drawRoundRect(ink,Offset(-2.dp.toPx(),y-1.5.dp.toPx()),Size(size.width+4.dp.toPx(),3.dp.toPx()),CornerRadius(2.dp.toPx())) }
                     }
                     Text(if(labelled || b.startHour%3==0) b.shortLabel else "",style=body(10,600),color=p.muted,maxLines=1)
                 }
             }
         }
+        Row(horizontalArrangement=Arrangement.spacedBy(14.dp),verticalAlignment=Alignment.CenterVertically) {
+            Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(5.dp)) { Box(Modifier.size(10.dp).clip(RoundedCornerShape(2.dp)).background(p.tint(EventType.FEED))); Muted("Feeds",size=12) }
+            Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(5.dp)) { Box(Modifier.width(12.dp).height(3.dp).clip(RoundedCornerShape(2.dp)).background(ink))
+                Muted("Avg length${if(report.averageMinutes==null) "" else " (top ${Dates.duration(maxLength)})"}",size=12) }
+        }
         active?.let { bands.getOrNull(it) }?.let { b ->
-            Row(Modifier.fillMaxWidth().clip(Radius).background(p.panelBlue).padding(horizontal=10.dp,vertical=8.dp)) {
-                Text(b.label,Modifier.weight(1f),style=body(13,600),color=p.muted); Text(readout(b),style=body(13,700),color=p.ink)
+            Column(Modifier.fillMaxWidth().clip(Radius).background(p.panelBlue).padding(horizontal=10.dp,vertical=8.dp)) {
+                Text(b.label,style=body(13,600),color=p.muted); Text(count(b),style=body(13,700),color=p.ink); Text(length(b),style=body(13,600),color=p.ink)
             }
         }
-        Row { Muted(stats.first,Modifier.weight(1f),12); Muted(stats.second,size=12) }
+        Muted("Busiest ${report.busiest?.label ?: "—"}${report.busiest?.feedsPerDay?.let { " · ${Units.stat(it)}/day" } ?: ""}",size=12)
+        Muted("Longest ${report.longest?.label ?: "—"} · Shortest ${report.shortest?.label ?: "—"}",size=12)
     }
 }
 

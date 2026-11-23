@@ -40,10 +40,11 @@ private fun plural(n: Int,word: String)="$n $word${if(n==1) "" else "s"}"
 
 /**
  * `components/NightReport.tsx`: one night at a time — sleep logged and estimated, wakes,
- * and what the nursery sensor heard — then the day after it, and averages over the period.
+ * and what the nursery sensor heard — then the day after it. It does not depend on the
+ * Reports period, so it sits above the control; `NightAverages` sits under it.
  */
 @Composable
-fun NightReport(ui: Ui,averageRange: DateRange?,scopeLabel: String) {
+fun NightReport(ui: Ui) {
     val p=LocalPalette.current
     val context=LocalContext.current
     val nursery by CareRepository.nursery.collectAsStateWithLifecycle()
@@ -57,12 +58,11 @@ fun NightReport(ui: Ui,averageRange: DateRange?,scopeLabel: String) {
     val night=remember(events,nightKey,nursery,now.epochSecond/60) { BabyNights.night(events,nightKey,nursery,now) }
     val day=remember(events,nightKey,nursery,now.epochSecond/60) { BabyNights.day(events,nightKey,nursery,now) }
     val dayTracked=!day.upcoming && (day.items.isNotEmpty() || day.naps.isNotEmpty())
-    val report=remember(events,nursery,averageRange) { averageRange?.let { BabyNights.report(events,nursery,it,now) } }
     // A stretch still going is left to the form: logged in bulk it would be a sleep still running.
     val toLog=night.sleeps.flatMap { it.unlogged }.filter { it.end!=null }
 
     Panel(event=EventType.SLEEP) {
-        Heading("Night & Day","Sleep, wakes and the day that follows")
+        Heading("Night & Day")
         Row(verticalAlignment=Alignment.CenterVertically) {
             IconAction(Lucide.chevronLeft,"Previous night",if(nightKey>earliest) p.ink else p.line) { if(nightKey>earliest) nightKey=BabyNights.shiftNightKey(nightKey,-1) }
             Column(Modifier.weight(1f),horizontalAlignment=Alignment.CenterHorizontally) {
@@ -71,18 +71,18 @@ fun NightReport(ui: Ui,averageRange: DateRange?,scopeLabel: String) {
             }
             IconAction(Lucide.chevronRight,"Next night",if(nightKey<latest) p.ink else p.line) { if(nightKey<latest) nightKey=BabyNights.shiftNightKey(nightKey,1) }
         }
-        Heading("Night","7pm–7am",level=3)
+        Heading("Night","7 PM – 7 AM",level=3)
         if(!night.tracked) EmptyState("Nothing logged around this night.") else {
             val wakes=(night.wakes+night.edges).sortedBy { it.start }
             Track(night.start,night.end,"night",night.sleeps,wakes.map { it.start to it.resumed },wakes.flatMap { it.items },night.heard,night.wakes.map { it.start },
                 night.sleeps.flatMap { it.unlogged },{ u -> ui.logSleep(u.start,u.end) },selectedCry) { selectedCry=if(selectedCry==it) null else it }
-            Disclosure("Track legend") { Legend(listOfNotNull("Logged sleep" to p.tint(EventType.SLEEP),"Estimated" to p.tint(EventType.SLEEP).copy(alpha=0.45f),"Awake" to p.pastDue)+
+            Disclosure("Timeline key") { Legend(listOfNotNull("Logged sleep" to p.tint(EventType.SLEEP),"Estimated" to p.tint(EventType.SLEEP).copy(alpha=0.45f),"Awake" to p.pastDue)+
                 wakes.flatMap { w -> w.types }.distinct().sortedBy { it.key }.map { it.label to p.tint(it) }+(if(nursery!=null) listOf("Crying heard" to p.danger) else emptyList())) }
             if(toLog.isNotEmpty()) Column(verticalArrangement=Arrangement.spacedBy(6.dp)) {
                 SecondaryButton("Log ${plural(toLog.size,"estimated sleep")}") {
                     toLog.forEach { u -> CareRepository.addEvent(context,JSONObject().put("babyId",ui.profile.id).put("type","sleep").put("startedAt",isoString(u.start)).put("endedAt",isoString(u.end!!))) }
                 }
-                Muted("Or tap one hatched stretch to log it.",size=12)
+                Muted("or tap a hatched bar to log just that one",size=12)
             }
             MetricGrid(listOf(
                 Metric("Asleep",Dates.duration(night.sleepMinutes),listOf((if(night.estimated) "estimated" else "logged")+if(night.inProgress) " · so far" else ""),EventType.SLEEP),
@@ -91,7 +91,7 @@ fun NightReport(ui: Ui,averageRange: DateRange?,scopeLabel: String) {
                 Metric("Bedtime",night.bedtime?.let(Dates::clock) ?: "—",listOf(if(night.bedtime!=null) "logged sleep" else "not logged"),EventType.SLEEP)),ui.openDetail)
         }
 
-        Heading("Day","7am–7pm · ${Dates.nightLabel(day.dateKey)}",level=3)
+        Heading("Day",Dates.nightLabel(day.dateKey),level=3)
         when {
             day.upcoming -> EmptyState("Starts when the night ends.")
             !dayTracked -> EmptyState("Nothing logged this day${if(day.inProgress) " yet" else ""}.")
@@ -109,20 +109,30 @@ fun NightReport(ui: Ui,averageRange: DateRange?,scopeLabel: String) {
             night.heard.count { !it.withWake }.let { if(it>0) " ($it with nothing logged, outlined — a possible wake, not counted)" else "" }+
             " · listening ${Math.round(night.sensor.coveragePercent)}% of noon to noon",size=12) }
 
-        report?.let { r ->
-            Heading("Averages",scopeLabel,level=3)
-            if(r.nights.isEmpty()) EmptyState("No finished night logged ${if(scopeLabel=="selected range") "in the selected range" else scopeLabel}.") else {
-                fun range(s: BabyNights.Stat)=Dates.duration(s.min).let { a -> val b=Dates.duration(s.max); if(a==b) a else "$a–$b" }
-                MetricGrid(listOf(
-                    Metric("Night sleep",r.sleepMinutes?.let { Dates.duration(it.average) } ?: "—",listOfNotNull(r.sleepMinutes?.let { "${range(it)} range" }),EventType.SLEEP),
-                    Metric("Wakes/night",r.wakes?.let { com.babysteps.nurserysensor.care.domain.Units.stat(it.average) } ?: "—",listOfNotNull(r.wakes?.let { if(it.min==it.max) "${it.min.toInt()} range" else "${it.min.toInt()}–${it.max.toInt()} range" }),EventType.SLEEP),
-                    Metric("Longest stretch",r.longestStretchMinutes?.let { Dates.duration(it.average) } ?: "—",listOfNotNull(r.longestStretchMinutes?.let { "best ${Dates.duration(it.max)}" }),EventType.SLEEP),
-                    Metric("Naps/day",r.napMinutes?.let { Dates.duration(it.average) } ?: "—",listOf(r.napMinutes?.let { "${range(it)} range" } ?: "no naps logged"),EventType.SLEEP)),ui.openDetail)
-                Muted("${r.nights.size} of ${plural(r.span,"night")} logged${if(r.estimatedNights>0) " · ${r.estimatedNights} with sleep estimated" else ""}",size=12)
-            }
-        }
-
         Disclosure("How sleep is estimated") { Muted("Wakes are night feeds, changes and meds logged within 30 minutes of each other. Sleep not logged as a sleep entry is estimated: the time between wakes, less ${BabyNights.SETTLE_MINUTES} minutes to settle, or from the end of a timed feed, since a baby usually falls asleep feeding. Crying the sensor heard is taken out of estimated sleep the same way, but it never adds a wake or changes a logged sleep: the sensor only hears what reaches the phone.",size=12) }
+    }
+}
+
+/** `NightAverages`: night sleep, wakes, longest stretch and naps over the finished nights of the Reports period. Day shows nothing. */
+@Composable
+fun NightAverages(ui: Ui,averageRange: DateRange?,scopeLabel: String) {
+    val context=LocalContext.current
+    val nursery by CareRepository.nursery.collectAsStateWithLifecycle()
+    LaunchedEffect(Unit) { CareRepository.refreshNursery(context) }
+    val now=rememberNow()
+    val events=ui.events
+    val r=remember(events,nursery,averageRange) { averageRange?.let { BabyNights.report(events,nursery,it,now) } } ?: return
+    Panel(event=EventType.SLEEP) {
+        Heading("Sleep averages",scopeLabel)
+        if(r.nights.isEmpty()) EmptyState("No finished night logged ${if(scopeLabel=="selected range") "in the selected range" else scopeLabel}.") else {
+            fun range(s: BabyNights.Stat)=Dates.duration(s.min).let { a -> val b=Dates.duration(s.max); if(a==b) a else "$a–$b" }
+            MetricGrid(listOf(
+                Metric("Night sleep",r.sleepMinutes?.let { Dates.duration(it.average) } ?: "—",listOfNotNull(r.sleepMinutes?.let { "${range(it)} range" }),EventType.SLEEP),
+                Metric("Wakes/night",r.wakes?.let { com.babysteps.nurserysensor.care.domain.Units.stat(it.average) } ?: "—",listOfNotNull(r.wakes?.let { if(it.min==it.max) "${it.min.toInt()} range" else "${it.min.toInt()}–${it.max.toInt()} range" }),EventType.SLEEP),
+                Metric("Longest stretch",r.longestStretchMinutes?.let { Dates.duration(it.average) } ?: "—",listOfNotNull(r.longestStretchMinutes?.let { "best ${Dates.duration(it.max)}" }),EventType.SLEEP),
+                Metric("Naps/day",r.napMinutes?.let { Dates.duration(it.average) } ?: "—",listOf(r.napMinutes?.let { "${range(it)} range" } ?: "no naps logged"),EventType.SLEEP)),ui.openDetail)
+            Muted("${r.nights.size} of ${plural(r.span,"night")} logged${if(r.estimatedNights>0) " · ${r.estimatedNights} with sleep estimated" else ""}",size=12)
+        }
     }
 }
 

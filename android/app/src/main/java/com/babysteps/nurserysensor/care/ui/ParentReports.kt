@@ -56,7 +56,7 @@ fun ParentReports(ui: Ui) {
 
     val sleepHours=report.nights.map { hours(it.sleepMinutes) }
     MiniChart("Sleep/night",EventType.SLEEP,FirstYear.Stats(report.averageSleep?.let { hours(it) } ?: 0.0,sleepHours.maxOrNull() ?: 0.0,sleepHours.minOrNull() ?: 0.0),
-        hours(report.totalSleep),report.nights.map { Bar(it.dateKey,hours(it.sleepMinutes)) },"h",onOpen=ui.openDetail)
+        hours(report.totalSleep),report.nights.map { Bar(it.dateKey,hours(it.sleepMinutes)) },suffix="h",onOpen=ui.openDetail)
     val wakes=report.nights.map { it.interruptions.toDouble() }
     MiniChart("Wake-ups/night",EventType.NOTE,FirstYear.Stats(report.averageInterruptions ?: 0.0,wakes.maxOrNull() ?: 0.0,wakes.minOrNull() ?: 0.0),wakes.sum(),
         report.nights.map { Bar(it.dateKey,it.interruptions.toDouble()) },onOpen=ui.openDetail)

@@ -1,5 +1,10 @@
 package com.babysteps.nurserysensor.care.ui
 
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -17,6 +22,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.painterResource
 import com.babysteps.nurserysensor.R
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
@@ -86,10 +92,12 @@ fun CareApp(nursery: @Composable () -> Unit) {
     val themeChoice by DevicePrefs.theme.collectAsStateWithLifecycle()
     val timerRevision by DevicePrefs.timerRevision.collectAsStateWithLifecycle()
     val lifecycle=LocalLifecycleOwner.current.lifecycle
+    // Background polls count too, so the header's sync icon spins whenever one is running.
+    var polling by remember { mutableStateOf(false) }
 
     LaunchedEffect(Unit) {
         lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
-            while(true) { CareRepository.flush(context); CareRepository.refresh(context); delay(POLL_MS) }
+            while(true) { polling=true; try { CareRepository.flush(context); CareRepository.refresh(context) } finally { polling=false }; delay(POLL_MS) }
         }
     }
 
@@ -105,6 +113,7 @@ fun CareApp(nursery: @Composable () -> Unit) {
         var deleting by remember { mutableStateOf<CareEvent?>(null) }
         val scope=rememberCoroutineScope()
         var syncing by remember { mutableStateOf(false) }
+        val scrolls=remember { mutableMapOf<String,androidx.compose.foundation.ScrollState>() }
         // Still listening in the background (e.g. the app was closed by the system): reopen the live view.
         var live by rememberSaveable { mutableStateOf(com.babysteps.nurserysensor.nursery.NurseryPlayer.playing) }
         val snackbar=remember { SnackbarHostState() }
@@ -133,13 +142,13 @@ fun CareApp(nursery: @Composable () -> Unit) {
                     openLog={ if(!state.caregiver) { logFilter=it; tab=Tab.LOG } },openDetail={ detail=it },navigate={ tab=it },
                     caregiver=state.caregiver,actorId=state.actorProfileId,selectProfile={ activeId=it; prefs.activeProfileId=it },logSleep={ s,e -> editing=null; preset=s to e; addType=EventType.SLEEP })
 
-                Header(active,profile,syncing,ui.selectProfile,{ ui.navigate(Tab.HOME) },onLive=if(!state.caregiver && NurseryCamera(context).configured) ({ live=true }) else null) {
+                Header(active,profile,syncing || polling,state.offline,ui.selectProfile,{ ui.navigate(Tab.HOME) },onLive=if(!state.caregiver && NurseryCamera(context).configured) ({ live=true }) else null) {
                     if(!syncing) scope.launch { syncing=true; try { CareRepository.flush(context); CareRepository.refresh(context) } finally { syncing=false } }
                 }
                 if(live) NurseryLiveDialog { live=false }
                 SyncBanner(state)
-                // Each screen, for each person, opens at its top.
-                val scroll=remember(view,profile.id) { androidx.compose.foundation.ScrollState(0) }
+                // Each tab keeps its scroll for each person (`useTabScroll`): one not visited yet opens at its top.
+                val scroll=scrolls.getOrPut("${view.key}:${profile.id}") { androidx.compose.foundation.ScrollState(0) }
                 Column(Modifier.weight(1f).verticalScroll(scroll).padding(horizontal=16.dp).padding(bottom=24.dp),verticalArrangement=Arrangement.spacedBy(16.dp)) {
                     when(view) {
                         Tab.HOME -> if(profile.isParent) ParentHome(ui) else ChildHome(ui)
@@ -172,7 +181,7 @@ fun CareApp(nursery: @Composable () -> Unit) {
 
 
 @Composable
-private fun Header(active: List<Profile>,profile: Profile,syncing: Boolean,onSelect: (String) -> Unit,onHome: () -> Unit,onLive: (() -> Unit)?,onSync: () -> Unit) {
+private fun Header(active: List<Profile>,profile: Profile,syncing: Boolean,offline: Boolean,onSelect: (String) -> Unit,onHome: () -> Unit,onLive: (() -> Unit)?,onSync: () -> Unit) {
     val p=LocalPalette.current
     Row(Modifier.fillMaxWidth().padding(horizontal=16.dp,vertical=10.dp),verticalAlignment=Alignment.CenterVertically) {
         Image(painterResource(R.mipmap.ic_launcher_foreground),"BabySteps home",Modifier.size(40.dp).clip(Radius).background(p.panel).clickable(onClick=onHome))
@@ -190,19 +199,26 @@ private fun Header(active: List<Profile>,profile: Profile,syncing: Boolean,onSel
         Spacer(Modifier.width(6.dp))
         // The nursery camera's live view, once this phone has its address (Settings → Nursery camera).
         if(onLive!=null) IconAction(Lucide.video,"Nursery live view",tint=p.blue500,onClick=onLive)
-        if(syncing) Box(Modifier.size(40.dp),contentAlignment=Alignment.Center) { CircularProgressIndicator(Modifier.size(20.dp),strokeWidth=2.dp) }
-        else IconAction(Lucide.refresh,"Sync now",onClick=onSync)
+        // `.header-sync`: spins through any sync, background polls included; no connection is an offline icon, not a banner.
+        val turn=if(syncing) rememberInfiniteTransition(label="sync").animateFloat(0f,360f,infiniteRepeatable(tween(1000,easing=LinearEasing)),label="turn").value else 0f
+        IconButton(onSync,Modifier.size(40.dp),enabled=!syncing) {
+            if(offline && !syncing) Icon(Lucide.cloudOff,"Offline · changes stay on this device until you reconnect",tint=p.muted,modifier=Modifier.size(20.dp))
+            else Icon(Lucide.refresh,"Sync now",tint=if(syncing) p.blue700 else p.muted,modifier=Modifier.size(20.dp).rotate(turn))
+        }
     }
 }
 
+private val CareRepository.State.offline get()=problem?.startsWith("Offline")==true
+
+/** Only a problem worth reading: offline is the header icon, and waiting changes send on their own. */
 @Composable
 private fun SyncBanner(state: CareRepository.State) {
     val p=LocalPalette.current
-    val text=state.problem ?: if(state.pending>0) "Sending ${state.pending} change${if(state.pending==1) "" else "s"}…" else null
+    val text=state.problem?.takeUnless { state.offline }
     text ?: return
-    Row(Modifier.fillMaxWidth().padding(horizontal=16.dp).padding(bottom=8.dp).clip(Radius).background(if(state.problem!=null) p.pastDue.copy(alpha=0.25f) else p.blue100)
+    Row(Modifier.fillMaxWidth().padding(horizontal=16.dp).padding(bottom=8.dp).clip(Radius).background(p.pastDue.copy(alpha=0.25f))
         .padding(horizontal=12.dp,vertical=8.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(8.dp)) {
-        Icon(if(state.problem!=null) Lucide.cloudOff else Lucide.refresh,null,tint=p.ink,modifier=Modifier.size(16.dp))
+        Icon(Lucide.circleAlert,null,tint=p.ink,modifier=Modifier.size(16.dp))
         Text(text,style=body(13,600),color=p.ink)
     }
 }

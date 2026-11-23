@@ -97,7 +97,26 @@ fun FieldNote(text: String,flagged: Boolean=false) {
 }
 
 /** One card on a report grid; tapping it opens what it measured and how to read it (`ReportExplorer`). */
-data class Metric(val title: String,val value: String,val notes: List<String> = emptyList(),val event: EventType?=null)
+data class Metric(val title: String,val value: String,val notes: List<String> = emptyList(),val event: EventType?=null,
+    /** `.metric-split`: readings stacked in one card, each a label, a value and a note under them — in place of `value`. */
+    val split: List<Triple<String,String,String>> = emptyList())
+
+/** `.metric-split-row`: the label and its reading on one line, the range and count under them. */
+@Composable
+fun MetricSplit(rows: List<Triple<String,String,String>>) {
+    val p=LocalPalette.current
+    Column(verticalArrangement=Arrangement.spacedBy(8.dp)) {
+        rows.forEach { (label,value,note) ->
+            Column {
+                Row(verticalAlignment=Alignment.Bottom) {
+                    Text(label,Modifier.weight(1f),style=body(13,800),color=p.ink)
+                    Text(value,style=display(18),color=p.ink,maxLines=1)
+                }
+                Text(note,style=body(12,700),color=p.muted)
+            }
+        }
+    }
+}
 
 @Composable
 fun MetricCard(metric: Metric,modifier: Modifier=Modifier,onOpen: ((Metric) -> Unit)?=null) {
@@ -105,8 +124,10 @@ fun MetricCard(metric: Metric,modifier: Modifier=Modifier,onOpen: ((Metric) -> U
     Panel(modifier.heightIn(min=92.dp),event=metric.event,padding=14.dp,onClick=onOpen?.let { { it(metric) } }) {
         Column(verticalArrangement=Arrangement.spacedBy(4.dp)) {
             Text(metric.title,style=body(13,600),color=p.muted)
-            Text(metric.value,style=display(22),color=p.ink)
-            metric.notes.forEach { Text(it,style=body(12,700),color=p.muted) }
+            if(metric.split.isNotEmpty()) MetricSplit(metric.split) else {
+                Text(metric.value,style=display(22),color=p.ink)
+                metric.notes.forEach { Text(it,style=body(12,700),color=p.muted) }
+            }
         }
     }
 }
@@ -307,13 +328,17 @@ fun EventChip(type: EventType?,size: Dp=36.dp) {
 }
 
 @Composable
-fun Timeline(events: List<CareEvent>,profile: Profile?,profiles: List<Profile>,empty: String="No entries yet.",onEdit: ((CareEvent) -> Unit)?=null,onDelete: ((CareEvent) -> Unit)?=null) {
+fun Timeline(events: List<CareEvent>,profile: Profile?,profiles: List<Profile>,empty: String="No entries yet.",onEdit: ((CareEvent) -> Unit)?=null,onDelete: ((CareEvent) -> Unit)?=null,
+    onOpen: ((CareEvent) -> Unit)?=null) {
     val p=LocalPalette.current
     if(events.isEmpty()) { EmptyState(empty); return }
     Column(verticalArrangement=Arrangement.spacedBy(8.dp)) {
         events.sortedByDescending { it.start }.forEach { e ->
             val by=Family.nameOf(profiles,e.caregiverId)
-            Row(Modifier.fillMaxWidth().clip(Radius).background(p.panel).border(1.dp,p.line,Radius).padding(12.dp),horizontalArrangement=Arrangement.spacedBy(12.dp)) {
+            // `onOpen` stretches over the whole row (`.timeline-item.opens`), like Home's rows opening the Log.
+            Row(Modifier.fillMaxWidth().clip(Radius).background(p.panel).border(1.dp,p.line,Radius)
+                .then(if(onOpen!=null) Modifier.clickable(onClickLabel="Open ${e.type?.label?.lowercase() ?: "entry"}") { onOpen(e) } else Modifier)
+                .padding(12.dp),horizontalArrangement=Arrangement.spacedBy(12.dp)) {
                 EventChip(e.type)
                 Column(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(2.dp)) {
                     Row(verticalAlignment=Alignment.CenterVertically) {
@@ -337,10 +362,14 @@ fun Timeline(events: List<CareEvent>,profile: Profile?,profiles: List<Profile>,e
 /** One bar; `parts` stack bottom-up (wet under dirty). */
 data class Bar(val label: String,val value: Double,val parts: List<Double>?=null)
 
-/** `components/MiniChart.tsx`: a day's bars, the picked bar's reading, and min/max. */
+/**
+ * `components/MiniChart.tsx`: a day's bars, the picked bar's reading, and min/max. `compact` is a narrow
+ * column inside the trends card (`.trend-card .chart-card`): no card of its own, a family-colored rule on
+ * top, and no per-bar numbers or day ticks.
+ */
 @Composable
-fun MiniChart(title: String,event: EventType,stats: FirstYear.Stats,total: Double,bars: List<Bar>,suffix: String="",partLabels: List<String>?=null,
-    partAverages: List<Double>?=null,partTotals: List<Double>?=null,sampled: Boolean=false,onOpen: ((Metric) -> Unit)?=null) {
+fun MiniChart(title: String,event: EventType,stats: FirstYear.Stats,total: Double,bars: List<Bar>,modifier: Modifier=Modifier,suffix: String="",partLabels: List<String>?=null,
+    partAverages: List<Double>?=null,partTotals: List<Double>?=null,sampled: Boolean=false,compact: Boolean=false,onOpen: ((Metric) -> Unit)?=null) {
     val p=LocalPalette.current
     var active by remember(bars.size,title) { mutableStateOf<Int?>(null) }
     val tint=p.tint(event)
@@ -351,8 +380,12 @@ fun MiniChart(title: String,event: EventType,stats: FirstYear.Stats,total: Doubl
     val metric=Metric(title,"${Units.stat(stats.average,suffix)} avg",listOfNotNull("${Units.stat(total,suffix)} total",
         point?.let { "$dayWord${Dates.shortDate(it.label)}: ${Units.stat(it.value,suffix)}${parts(it)}" })+legend+
         listOf("Min ${Units.stat(stats.min,suffix)}","Max ${Units.stat(stats.max,suffix)}"),event)
-    Panel(event=event,onClick=onOpen?.let { { it(metric) } }) {
-        Row(verticalAlignment=Alignment.Bottom) {
+    val body: @Composable ColumnScope.() -> Unit={
+        if(compact) {
+            Text(title,style=display(15),color=p.ink,maxLines=1)
+            Text("${Units.stat(stats.average,suffix)} avg",style=display(16),color=p.ink,maxLines=1)
+            Muted("${Units.stat(total,suffix)} total",size=11)
+        } else Row(verticalAlignment=Alignment.Bottom) {
             Text(title,Modifier.weight(1f),style=display(17),color=p.ink)
             Column(horizontalAlignment=Alignment.End) {
                 Text("${Units.stat(stats.average,suffix)} avg",style=display(17),color=p.ink)
@@ -361,9 +394,9 @@ fun MiniChart(title: String,event: EventType,stats: FirstYear.Stats,total: Doubl
         }
         if(bars.isEmpty()) EmptyState("No data") else {
             val max=maxOf(1.0,bars.maxOf { it.value })
-            val gap=if(bars.size>45) 1.dp else if(bars.size>24) 2.dp else 4.dp
-            val labels=bars.size<=7
-            Row(Modifier.fillMaxWidth().height(if(labels) 140.dp else 116.dp),horizontalArrangement=Arrangement.spacedBy(gap),verticalAlignment=Alignment.Bottom) {
+            val gap=if(bars.size>45) 1.dp else if(bars.size>24) 2.dp else if(compact) 2.dp else 4.dp
+            val labels=!compact && bars.size<=7
+            Row(Modifier.fillMaxWidth().height(if(compact) 80.dp else if(labels) 140.dp else 116.dp),horizontalArrangement=Arrangement.spacedBy(gap),verticalAlignment=Alignment.Bottom) {
                 bars.forEachIndexed { i,b ->
                     val picked=i==(active ?: bars.size-1)
                     Column(Modifier.weight(1f).fillMaxHeight().clickable { active=i },horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.Bottom) {
@@ -385,13 +418,35 @@ fun MiniChart(title: String,event: EventType,stats: FirstYear.Stats,total: Doubl
             }
         }
         point?.let {
-            Row(Modifier.fillMaxWidth().clip(Radius).background(p.panelBlue).padding(horizontal=10.dp,vertical=8.dp)) {
+            if(compact) Column(Modifier.fillMaxWidth().clip(Radius).background(p.panelBlue).padding(horizontal=6.dp,vertical=4.dp)) {
+                Text("$dayWord${Dates.shortDate(it.label)}",style=body(11,600),color=p.muted)
+                Text(Units.stat(it.value,suffix)+parts(it),style=body(12,700),color=p.ink)
+            } else Row(Modifier.fillMaxWidth().clip(Radius).background(p.panelBlue).padding(horizontal=10.dp,vertical=8.dp)) {
                 Text("$dayWord${Dates.shortDate(it.label)}",Modifier.weight(1f),style=body(13,600),color=p.muted)
                 Text(Units.stat(it.value,suffix)+parts(it),style=body(13,700),color=p.ink)
             }
         }
-        legend.forEach { Muted(it,size=12) }
-        Row { Muted("Min ${Units.stat(stats.min,suffix)}",Modifier.weight(1f),12); Muted("Max ${Units.stat(stats.max,suffix)}",size=12) }
+        legend.forEach { Muted(it,size=if(compact) 11 else 12) }
+        val small=if(compact) 11 else 12
+        Row { Muted("Min ${Units.stat(stats.min,suffix)}",Modifier.weight(1f),small); Muted("Max ${Units.stat(stats.max,suffix)}",size=small) }
+    }
+    if(compact) Column(modifier.fillMaxWidth().drawBehind { drawRect(tint,size=Size(size.width,3.dp.toPx())) }
+        .then(if(onOpen!=null) Modifier.clickable(onClickLabel="Open $title report") { onOpen(metric) } else Modifier).padding(top=11.dp),
+        verticalArrangement=Arrangement.spacedBy(6.dp),content=body)
+    else Panel(modifier,event=event,onClick=onOpen?.let { { it(metric) } },content=body)
+}
+
+/** `components/TrendCharts.tsx`: the four per-day charts in one card, two by two on a phone. */
+@Composable
+fun TrendCard(charts: List<@Composable (Modifier) -> Unit>) {
+    val p=LocalPalette.current
+    Column(Modifier.fillMaxWidth().clip(Radius).background(p.panel).border(1.dp,p.line,Radius).padding(12.dp),verticalArrangement=Arrangement.spacedBy(14.dp)) {
+        charts.chunked(2).forEach { row ->
+            Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min),horizontalArrangement=Arrangement.spacedBy(12.dp)) {
+                row.forEach { it(Modifier.weight(1f)) }
+                if(row.size==1) Spacer(Modifier.weight(1f))
+            }
+        }
     }
 }
 

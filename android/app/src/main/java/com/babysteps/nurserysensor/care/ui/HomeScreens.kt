@@ -14,6 +14,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
@@ -26,6 +29,7 @@ import com.babysteps.nurserysensor.care.domain.Expect
 import com.babysteps.nurserysensor.care.domain.Growth
 import com.babysteps.nurserysensor.care.domain.ParentReport
 import com.babysteps.nurserysensor.care.domain.Reference
+import com.babysteps.nurserysensor.care.domain.SleepPrediction
 import com.babysteps.nurserysensor.care.domain.Summary
 import com.babysteps.nurserysensor.care.domain.TIMER_TYPES
 import com.babysteps.nurserysensor.care.domain.Units
@@ -41,9 +45,9 @@ fun rememberNow(fast: Boolean=false): Instant {
     return now
 }
 
-/** `.profile-band`: the blue hero, name above, the big headline, and the hero metrics below. */
+/** `.profile-band`: the blue hero, name above, the big headline; a parent's hero metrics still ride inside it. */
 @Composable
-fun ProfileBand(eyebrow: String,headline: String,detail: String?,big: Boolean,side: (@Composable () -> Unit)?=null,metrics: @Composable ColumnScope.() -> Unit) {
+fun ProfileBand(eyebrow: String,headline: String,detail: String?,big: Boolean,side: (@Composable () -> Unit)?=null,metrics: (@Composable ColumnScope.() -> Unit)?=null) {
     val p=LocalPalette.current
     Column(Modifier.fillMaxWidth().clip(Radius).background(Brush.linearGradient(listOf(p.bandStart,p.bandEnd))).border(1.dp,p.bandBorder,Radius).padding(18.dp),
         verticalArrangement=Arrangement.spacedBy(16.dp)) {
@@ -55,59 +59,83 @@ fun ProfileBand(eyebrow: String,headline: String,detail: String?,big: Boolean,si
             }
             side?.invoke()
         }
-        metrics()
+        metrics?.invoke(this)
     }
 }
 
-/** One of the hero's three tiles; amber when its rhythm has run out. */
+/** One of a parent's tiles inside the band. */
 @Composable
-fun HeroMetric(label: String,value: String,sub: String,detail: String?,pastDue: Boolean,modifier: Modifier,inRange: Boolean=false,onClick: (() -> Unit)?) {
-    val p=LocalPalette.current
-    val fg=if(pastDue) p.onPastDue else Color.White
+fun HeroMetric(label: String,value: String,sub: String,modifier: Modifier) {
     val scale=LocalDensity.current.fontScale
-    Column(modifier.clip(Radius).background(if(pastDue) p.pastDue else Color.White.copy(alpha=0.16f)).then(if(onClick!=null) Modifier.clickable(onClick=onClick) else Modifier)
-        .padding(horizontal=12.dp,vertical=10.dp),verticalArrangement=Arrangement.spacedBy(2.dp)) {
-        Text(label.uppercase(),style=body(11,800).copy(letterSpacing=0.4.sp),color=fg.copy(alpha=0.85f),maxLines=2,modifier=Modifier.heightIn(min=(28*scale).dp))
-        Text(value,style=body(19,800),color=if(inRange && !pastDue) p.pastDue else fg,maxLines=1,modifier=Modifier.heightIn(min=(26*scale).dp))
-        Text(sub.replace(" · ","\n"),style=body(12,700),color=fg.copy(alpha=0.82f),maxLines=2,modifier=Modifier.heightIn(min=(36*scale).dp))
+    Column(modifier.clip(Radius).background(Color.White.copy(alpha=0.16f)).padding(horizontal=12.dp,vertical=10.dp),verticalArrangement=Arrangement.spacedBy(2.dp)) {
+        Text(label.uppercase(),style=body(11,800).copy(letterSpacing=0.4.sp),color=Color.White.copy(alpha=0.85f),maxLines=2,modifier=Modifier.heightIn(min=(28*scale).dp))
+        Text(value,style=body(19,800),color=Color.White,maxLines=1,modifier=Modifier.heightIn(min=(26*scale).dp))
+        Text(sub.replace(" · ","\n"),style=body(12,700),color=Color.White.copy(alpha=0.82f),maxLines=2,modifier=Modifier.heightIn(min=(36*scale).dp))
+    }
+}
+
+/**
+ * `.care-hero-metrics > .hero-metric`: a baby's card under the band, a panel like the button
+ * below it, headed by its family icon instead of the word "Last". A gray foot, which takes the
+ * family color once its window has passed; the reading turns amber inside the window.
+ */
+@Composable
+fun CareHeroCard(type: EventType,label: String,value: String,sub: String,detail: String?,pastDue: Boolean,inRange: Boolean,modifier: Modifier,onClick: (() -> Unit)?) {
+    val p=LocalPalette.current
+    val scale=LocalDensity.current.fontScale
+    val foot=if(pastDue) p.tint(type) else p.muted
+    val amber=if(p.dark) Color(0xFFF4C95D) else Color(0xFFB26A00)
+    Column(modifier.clip(Radius).background(p.panel).border(1.dp,p.line,Radius)
+        .drawBehind { drawRect(foot,Offset(0f,size.height-3.dp.toPx()),Size(size.width,3.dp.toPx())) }
+        .then(if(onClick!=null) Modifier.clickable(onClickLabel="View ${label.lowercase()} log",onClick=onClick) else Modifier)
+        .padding(start=8.dp,end=8.dp,top=8.dp,bottom=11.dp),verticalArrangement=Arrangement.spacedBy(2.dp)) {
+        Row(Modifier.heightIn(min=(16*scale).dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(4.dp)) {
+            Icon(type.icon,null,tint=p.tint(type),modifier=Modifier.size(14.dp))
+            Text(label.uppercase(),style=body(11,800).copy(letterSpacing=0.4.sp),color=p.muted,maxLines=1)
+        }
+        Text(value,style=body(18,800),color=if(inRange && !pastDue) amber else p.ink,maxLines=1,modifier=Modifier.heightIn(min=(24*scale).dp))
+        Text(sub.replace(" · ","\n"),style=body(12,700),color=p.ink.copy(alpha=0.82f),maxLines=2,modifier=Modifier.heightIn(min=(34*scale).dp))
         detail?.let {
-            Box(Modifier.fillMaxWidth().padding(top=6.dp).height(1.dp).background(fg.copy(alpha=0.24f)))
-            Text(it,style=body(12,700),color=fg,modifier=Modifier.padding(top=4.dp))
+            Box(Modifier.fillMaxWidth().padding(top=4.dp).height(1.dp).background(p.line))
+            Text(it,style=body(12,700).copy(lineHeight=16.sp),color=p.ink,modifier=Modifier.padding(top=4.dp))
         }
     }
 }
 
-/** `.quick-grid`: three to a row, tinted by entry family; a running timer pulses under its label. */
+/** `.quick-grid`: four to a row, plain tiles with the family color on the icon; a running timer takes the tile and pulses under its label. */
 @Composable
 fun QuickGrid(actions: List<Triple<EventType,String,androidx.compose.ui.graphics.vector.ImageVector>>,timers: Map<EventType,Instant>,onAdd: (EventType) -> Unit) {
     val p=LocalPalette.current
     val anyTimer=timers.isNotEmpty()
     val now=rememberNow(anyTimer)
     val pulse=if(anyTimer) pulse() else 1f
-    Column(verticalArrangement=Arrangement.spacedBy(10.dp)) {
-        actions.chunked(3).forEach { row ->
-            Row(horizontalArrangement=Arrangement.spacedBy(10.dp)) {
+    Column(verticalArrangement=Arrangement.spacedBy(8.dp)) {
+        actions.chunked(4).forEach { row ->
+            Row(horizontalArrangement=Arrangement.spacedBy(8.dp)) {
                 row.forEach { (type,label,icon) ->
                     val timer=if(type in TIMER_TYPES) timers[type] else null
-                    Column(Modifier.weight(1f).heightIn(min=82.dp).clip(Radius).background(if(timer!=null) p.blue100 else p.fill(type))
-                        .border(1.dp,if(timer!=null) p.blue400 else p.line,Radius).clickable { onAdd(type) }.padding(vertical=12.dp,horizontal=8.dp),
-                        horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.spacedBy(6.dp,Alignment.CenterVertically)) {
-                        Icon(icon,null,tint=if(timer!=null) p.blue700 else p.tint(type),modifier=Modifier.size(22.dp))
-                        Text(label,style=body(14,800),color=if(timer!=null) p.blue700 else p.ink)
+                    Column(Modifier.weight(1f).heightIn(min=82.dp).clip(Radius).background(if(timer!=null) p.blue100 else p.panel)
+                        .border(1.dp,if(timer!=null) p.blue400 else p.line,Radius).clickable { onAdd(type) }.padding(vertical=12.dp,horizontal=6.dp),
+                        horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.spacedBy(8.dp,Alignment.CenterVertically)) {
+                        Icon(icon,null,tint=if(timer!=null) p.blue700 else p.tint(type),modifier=Modifier.size(20.dp))
+                        Text(label,style=body(14,800),color=if(timer!=null) p.blue700 else p.ink,maxLines=1)
                         timer?.let { Text(Dates.elapsed(Dates.elapsedSeconds(it,now)),style=body(12,700),color=p.blue700,modifier=Modifier.alpha(pulse)) }
                     }
                 }
-                repeat(3-row.size) { Spacer(Modifier.weight(1f)) }
+                repeat(4-row.size) { Spacer(Modifier.weight(1f)) }
             }
         }
     }
 }
 
+// Four to a row: the first row sits under the hero cards column for column, and pump under feed.
 private val CHILD_ACTIONS=listOf(
-    Triple(EventType.FEED,"Feed",Lucide.milk),Triple(EventType.PUMP,"Pump",Lucide.droplets),Triple(EventType.DIAPER,"Diaper",Lucide.wind),
-    Triple(EventType.TUMMYTIME,"Tummy",Lucide.dumbbell),Triple(EventType.BATH,"Bath",Lucide.bath),Triple(EventType.SLEEP,"Sleep",Lucide.bed),
-    Triple(EventType.MEDICATION,"Med",Lucide.pill),Triple(EventType.APPOINTMENT,"Visit",Lucide.calendar),Triple(EventType.GROWTH,"Growth",Lucide.ruler),
-    Triple(EventType.TEMPERATURE,"Temp",Lucide.thermometer),Triple(EventType.MOOD,"Mood",Lucide.smile),Triple(EventType.NOTE,"Note",Lucide.fileText))
+    Triple(EventType.FEED,"Feed",Lucide.milk),Triple(EventType.DIAPER,"Diaper",Lucide.wind),Triple(EventType.SLEEP,"Sleep",Lucide.bed),Triple(EventType.BATH,"Bath",Lucide.bath),
+    Triple(EventType.PUMP,"Pump",Lucide.droplets),Triple(EventType.MOOD,"Mood",Lucide.smile),Triple(EventType.TUMMYTIME,"Tummy",Lucide.dumbbell),Triple(EventType.MEDICATION,"Med",Lucide.pill),
+    Triple(EventType.TEMPERATURE,"Temp",Lucide.thermometer),Triple(EventType.GROWTH,"Growth",Lucide.ruler),Triple(EventType.APPOINTMENT,"Visit",Lucide.calendar),Triple(EventType.NOTE,"Note",Lucide.fileText))
+
+/** Highlight the window itself; its midpoint is only an estimate. */
+private fun pastWindow(end: Instant?,now: Instant)=end?.let(now::isAfter)==true
 
 @Composable
 fun ChildHome(ui: Ui) {
@@ -127,6 +155,13 @@ fun ChildHome(ui: Ui) {
     val nextDiaper=remember(events,now.epochSecond/60) { Diapers.predict(events,now) }
     val lastBath=Summary.last(events) { it.type==EventType.BATH }
     val nextBath=Cadence.nextBath(events,now)
+    val lastSleep=Summary.last(events) { it.type==EventType.SLEEP }
+    // A running timer or an open entry means asleep now; otherwise count from waking.
+    val asleepSince=ui.timers[EventType.SLEEP] ?: Summary.activeSleep(events)?.start
+    val nextSleep=remember(events,asleepSince,now.epochSecond/60) { SleepPrediction.predict(events,asleepSince,now) }
+    // Past its window, a wake is just "soon"; a nap or bedtime is due.
+    val sleepDetail=nextSleep?.let { if(it.minutesAway>0) "~${Dates.clockRange(it.windowStart,it.windowEnd)} · ${if(it.transition=="wake") "wake" else if(it.isNight) "back down" else "nap"}"
+        else if(it.transition=="wake") "Waking soon" else if(it.isNight) "Back down soon" else "Nap due" }
     val reminders=Cadence.reminders(events,ui.timers.containsKey(EventType.FEED),now)
     fun day(key: String)=if(key==today) "Today" else Dates.weekday(key)
     val ageDetail=if(born) { if(ageDays>=14) { if(ageDays>=56) "${ageDays/7} weeks · ${Dates.dueStatus(profile,now)}" else Dates.dueStatus(profile,now) } else "" }
@@ -135,6 +170,7 @@ fun ChildHome(ui: Ui) {
     val lastTemp=events.firstOrNull { it.type==EventType.TEMPERATURE }
     val band=lastTemp?.let { Reference.classifyTemperature(it.celsius) }
     val fever=band?.band=="Fever" || band?.band=="High fever"
+    fun open(type: EventType): (() -> Unit)?=if(ui.caregiver) null else ({ ui.openLog(type) })
 
     ProfileBand(profile.name,if(born) Dates.ageSummary(profile,now) else if(hasDue) untilDue.toString() else "Welcome",ageDetail.ifEmpty { null },big=!born && hasDue,
         side=if(!born) ({
@@ -142,18 +178,31 @@ fun ChildHome(ui: Ui) {
                 verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(8.dp)) {
                 Icon(Lucide.heart,null,tint=p.ink,modifier=Modifier.size(20.dp)); Text("Log birth",style=body(15,800),color=Color(0xFF20384B))
             }
-        }) else null) {
-        if(lastFeed!=null || lastDiaper!=null || lastBath!=null) Row(Modifier.height(IntrinsicSize.Min),horizontalArrangement=Arrangement.spacedBy(10.dp)) {
-            val m=Modifier.weight(1f).fillMaxHeight()
-            if(lastFeed!=null) HeroMetric("Last feed",Dates.ago(lastFeed.start,now).removeSuffix(" ago"),Dates.clock(lastFeed.start),
-                nextFeed?.let { (if(it.minutesAway>0) "Next ~${Dates.clockRange(it.windowStart,it.windowEnd)}" else "Due now")+(nextSide?.let { s -> " · $s" } ?: "") },
-                nextFeed?.windowEnd?.let(now::isAfter)==true,m,Cadence.inWindow(nextFeed?.windowStart,nextFeed?.windowEnd,now),if(ui.caregiver) null else ({ ui.openLog(EventType.FEED) }))
-            if(lastDiaper!=null) HeroMetric("Last diaper",Dates.ago(lastDiaper.start,now).removeSuffix(" ago"),Dates.clock(lastDiaper.start),
-                nextDiaper?.let { (if(!now.isAfter(it.windowEnd)) "Next ~${Dates.clockRange(it.windowStart,it.windowEnd)}" else "Likely now")+" · ${it.likelyKind}" },
-                nextDiaper?.windowEnd?.let(now::isAfter)==true,m,Cadence.inWindow(nextDiaper?.windowStart,nextDiaper?.windowEnd,now),if(ui.caregiver) null else ({ ui.openLog(EventType.DIAPER) }))
-            if(lastBath!=null) HeroMetric("Last bath",Dates.daysSince(lastBath.start,now),"${Dates.shortDate(lastBath.start)} · ${Dates.clock(lastBath.start)}",
-                nextBath?.let { if(it.due) "Due today" else "Next ${day(it.windowStartKey)}–${day(it.windowEndKey)}" },nextBath?.due==true,m,Cadence.inWindow(nextBath?.windowStart,nextBath?.windowEnd,now),if(ui.caregiver) null else ({ ui.openLog(EventType.BATH) }))
+        }) else null)
+
+    // Under the band, four across over the first row of buttons. A card only shows once there is something
+    // to count from, and an empty slot holds a missing card's place so each stays over its own button.
+    val sleepShown=asleepSince!=null || lastSleep?.end!=null
+    if(lastFeed!=null || lastDiaper!=null || sleepShown || lastBath!=null) Row(Modifier.height(IntrinsicSize.Min),horizontalArrangement=Arrangement.spacedBy(8.dp)) {
+        val m=Modifier.weight(1f).fillMaxHeight()
+        if(lastFeed!=null) CareHeroCard(EventType.FEED,"Feed",Dates.ago(lastFeed.start,now).removeSuffix(" ago"),Dates.clock(lastFeed.start),
+            nextFeed?.let { (if(it.minutesAway>0) "~${Dates.clockRange(it.windowStart,it.windowEnd)}" else "Due now")+(nextSide?.let { s -> " · $s" } ?: "") },
+            pastWindow(nextFeed?.windowEnd,now),Cadence.inWindow(nextFeed?.windowStart,nextFeed?.windowEnd,now),m,open(EventType.FEED)) else Spacer(m)
+        if(lastDiaper!=null) CareHeroCard(EventType.DIAPER,"Diaper",Dates.ago(lastDiaper.start,now).removeSuffix(" ago"),Dates.clock(lastDiaper.start),
+            nextDiaper?.let { (if(!now.isAfter(it.windowEnd)) "~${Dates.clockRange(it.windowStart,it.windowEnd)}" else "Likely now")+" · ${it.likelyKind}" },
+            pastWindow(nextDiaper?.windowEnd,now),Cadence.inWindow(nextDiaper?.windowStart,nextDiaper?.windowEnd,now),m,open(EventType.DIAPER)) else Spacer(m)
+        val woke=lastSleep?.end
+        when {
+            // Every card keeps its foot, so the dividers line up across the row.
+            asleepSince!=null -> CareHeroCard(EventType.SLEEP,"Sleep",Dates.ago(asleepSince,now).removeSuffix(" ago"),"Asleep · ${Dates.clock(asleepSince)}",sleepDetail ?: "Asleep",
+                false,false,m,open(EventType.SLEEP))
+            lastSleep!=null && woke!=null -> CareHeroCard(EventType.SLEEP,"Sleep",Dates.ago(woke,now).removeSuffix(" ago"),"Awake · slept ${Dates.duration(Summary.durationMinutes(lastSleep))}",
+                sleepDetail ?: "Woke ${Dates.clock(woke)}",pastWindow(nextSleep?.windowEnd,now),Cadence.inWindow(nextSleep?.windowStart,nextSleep?.windowEnd,now),m,open(EventType.SLEEP))
+            else -> Spacer(m)
         }
+        if(lastBath!=null) CareHeroCard(EventType.BATH,"Bath",Dates.daysSince(lastBath.start,now),"${Dates.shortDate(lastBath.start)} · ${Dates.clock(lastBath.start)}",
+            nextBath?.let { if(it.due) "Due today" else "${day(it.windowStartKey)}–${day(it.windowEndKey)}" },pastWindow(nextBath?.windowEnd,now),
+            Cadence.inWindow(nextBath?.windowStart,nextBath?.windowEnd,now),m,open(EventType.BATH)) else Spacer(m)
     }
 
     QuickGrid(CHILD_ACTIONS,ui.timers,ui.onAdd)
@@ -179,7 +228,8 @@ fun ChildHome(ui: Ui) {
                 }
             }
         }
-        Timeline(todayEvents.take(8),profile,ui.profiles,"No entries for today.")
+        // A row opens that entry in the Log; a caregiver has no Log, so theirs stay inert.
+        Timeline(todayEvents.take(8),profile,ui.profiles,"No entries for today.",onOpen=if(ui.caregiver) null else ({ e -> ui.openLog(null); ui.onEdit(e) }))
     }
 }
 
@@ -302,10 +352,10 @@ fun ParentHome(ui: Ui) {
         Row(Modifier.height(IntrinsicSize.Min),horizontalArrangement=Arrangement.spacedBy(10.dp)) {
             val m=Modifier.weight(1f).fillMaxHeight()
             HeroMetric(if(asleep) "Asleep for" else "Awake for",lastSleep?.let { Dates.duration(Dates.minutesBetween(it.end ?: it.start,now)) } ?: "None",
-                lastSleep?.let { Dates.clock(it.start)+(it.end?.let { e -> " – ${Dates.clock(e)}" } ?: "") } ?: "Nothing logged yet",null,false,m,onClick=null)
+                lastSleep?.let { Dates.clock(it.start)+(it.end?.let { e -> " – ${Dates.clock(e)}" } ?: "") } ?: "Nothing logged yet",m)
             HeroMetric(if(showsCycle) (if(cycle==null || cycle.status=="cycling") "Cycle day" else "Cycle") else "Nights logged",
                 if(showsCycle) tile?.first ?: "—" else "${report.nights.size}",
-                if(showsCycle) tile?.second ?: "No period logged yet" else report.averageSleep?.let { "${Dates.duration(it)} average" } ?: "Nothing logged yet",null,false,m,onClick=null)
+                if(showsCycle) tile?.second ?: "No period logged yet" else report.averageSleep?.let { "${Dates.duration(it)} average" } ?: "Nothing logged yet",m)
         }
     }
 

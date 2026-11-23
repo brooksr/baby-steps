@@ -82,16 +82,18 @@ fun SettingsScreen(ui: Ui,state: CareRepository.State) {
     val internal=remember { AppSettings(context).internal.selected }
 
     Heading("Settings","Family profiles and app preferences.",level=1)
+    // `.settings-top`: the theme and Learn ride in the page header instead of cards of their own.
+    val theme by DevicePrefs.theme.collectAsState()
+    Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(10.dp)) {
+        Segmented(listOf("system" to "Auto","light" to "Light","dark" to "Dark"),theme ?: prefs.theme,Modifier.weight(1f)) { prefs.theme=it }
+        SecondaryButton("Learn",icon=Lucide.bookOpen) { ui.navigate(Tab.LEARN) }
+    }
     SecondaryButton("Sign-in & account",icon=Lucide.userRound) { ui.navigate(Tab.ACCOUNT) }
     if(!ui.caregiver) NurseryCameraSettings()
-    Panel {
-        val theme by DevicePrefs.theme.collectAsState()
-        Heading("Appearance")
-        Segmented(listOf("system" to "Auto","light" to "Light","dark" to "Dark"),theme ?: prefs.theme,Modifier.fillMaxWidth()) { prefs.theme=it }
-    }
 
     Panel {
-        Heading("${profile.firstName}’s profile","Editing ${profile.name} · ${ui.events.size} entries")
+        Heading("${profile.firstName}’s profile",(if(Family.active(ui.profiles).size>1) "${profile.firstName} · " else "")+"${ui.events.size} entries")
+        FieldNote("Editing ${profile.name}. Choose another person in Family to edit their profile.")
         TextInput("Name",name,{ name=it })
         if(!parentEdit) DateKeyInput("Due date",dueDate,{ dueDate=it })
         if(parentEdit) {
@@ -119,25 +121,35 @@ fun SettingsScreen(ui: Ui,state: CareRepository.State) {
 
     FamilyPanel(ui,metric,ouncesOnly,timezone) { status=it }
 
+    // The account app keeps backups on its Account page; a legacy connection keeps them here.
+    if(!internal) DataBackups(ui,false)
+
+    status?.let { Text(it,Modifier.fillMaxWidth().clip(Radius).background(p.blue100).padding(12.dp),style=body(14,700),color=p.ink) }
+}
+
+/** `components/DataBackups.tsx`: the family as JSON, this person's log as CSV, and importing a backup. */
+@Composable
+fun DataBackups(ui: Ui,internal: Boolean) {
+    val context=LocalContext.current
+    val p=LocalPalette.current
+    val state by CareRepository.state.collectAsState()
+    var status by remember { mutableStateOf<String?>(null) }
+    val profile=ui.profile
     val saveJson=rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri -> uri?.let { status=if(write(context,it,exportJson(ui.tracker))) "JSON exported." else "Could not write the file." } }
     val saveCsv=rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/csv")) { uri -> uri?.let { status=if(write(context,it,eventsCsv(ui))) "CSV exported." else "Could not write the file." } }
     val openJson=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri -> uri?.let { status=importJson(context,ui.tracker,it) } }
     Panel {
-        Heading("Data & backups","This device keeps an offline copy. Sync sends queued changes and refreshes your family log.")
-        Muted("JSON backs up the family; CSV exports ${profile.firstName}’s log.")
+        Heading("Data & backups",if(internal) "BabySteps" else "Google Sheets")
+        Ink(if(state.problem?.startsWith("Offline")==true) "Offline. Changes stay on this device until you reconnect."
+            else if(internal) "Synced with your family’s BabySteps server. This device keeps an offline copy." else "Read and written through the Babysteps Pi. This device keeps an offline copy.",size=14,weight=500)
+        FieldNote("Back up the whole family as JSON, or export ${profile.firstName}’s log as CSV. Import accepts a BabySteps JSON backup.")
         Column(verticalArrangement=Arrangement.spacedBy(8.dp)) {
             SecondaryButton("Family backup · JSON",Modifier.fillMaxWidth(),icon=Lucide.download) { saveJson.launch("babysteps-${Dates.today()}.json") }
             SecondaryButton("Current log · CSV",Modifier.fillMaxWidth(),icon=Lucide.download) { saveCsv.launch("babysteps-${profile.name.lowercase().replace(Regex("[^a-z0-9]+"),"-").trim('-').ifEmpty { "tracker" }}-events.csv") }
             SecondaryButton("Import backup",Modifier.fillMaxWidth(),icon=Lucide.upload) { openJson.launch(arrayOf("application/json","*/*")) }
         }
+        status?.let { Text(it,Modifier.fillMaxWidth().clip(Radius).background(p.blue100).padding(12.dp),style=body(14,700),color=p.ink) }
     }
-
-    Panel {
-        Heading("Learn","What BabySteps tracks, what it will not do, and the reference tables behind it.")
-        SecondaryButton("Open the Learn page",Modifier.fillMaxWidth(),icon=Lucide.bookOpen) { ui.navigate(Tab.LEARN) }
-    }
-
-    status?.let { Text(it,Modifier.fillMaxWidth().clip(Radius).background(p.blue100).padding(12.dp),style=body(14,700),color=p.ink) }
 }
 
 /** Merge mode, like the web app's import: what the sheet does not have yet is added, nothing is overwritten. */
@@ -190,7 +202,7 @@ private fun FamilyPanel(ui: Ui,metric: Boolean,ouncesOnly: Boolean,timezone: Str
     Panel {
         Heading("Family",(if(childCount==1) "1 child" else "$childCount children")+if(parentCount>0) " · $parentCount parent${if(parentCount==1) "" else "s"}" else "")
         if(internal) {
-            Muted("Add people here, then send an invitation from Settings → Family on the website. Contact email alone does not grant access.")
+            FieldNote("Add a parent or caregiver, then send them an invitation from Family on the website. A contact email alone does not grant access.")
             SecondaryButton("Manage family invitations",icon=Lucide.navigation) { openAccountWebsite(context) }
         }
         active.forEach { person ->
@@ -219,7 +231,7 @@ private fun FamilyPanel(ui: Ui,metric: Boolean,ouncesOnly: Boolean,timezone: Str
         }
         Disclosure("Profiles, access & archiving") {
         FieldNote("Everyone keeps their own entries and reports — a child's growth and milestones, a parent's sleep and, for a mom, her cycle. Parents are also the guardian list on the Care page and the names an entry can be logged under. Archiving takes someone out of the switcher and keeps everything they have: every entry stays exactly as it is, and you can bring them back whenever you like. Nothing here is ever deleted.")
-        Muted(if(internal) "Caregivers sign in with their own BabySteps account. The server limits them to the children’s Home, Key info and Emergency." else "Caregivers use their own Google account on the legacy web app. Sheet sharing is managed there.")
+        FieldNote(if(internal) "Invite each parent or caregiver to sign in with their own BabySteps account. Caregivers can use the children’s Home, Key info and Emergency; the server limits their access." else "Caregivers use their own Google account on the legacy web app. Sheet sharing is managed there.")
         }
     }
 }
@@ -284,7 +296,8 @@ fun ConnectionCard(state: CareRepository.State=CareRepository.state.collectAsSta
     var pairingCode by remember { mutableStateOf("") }
     var exportedQueue by remember { mutableStateOf("") }
     Panel {
-        Heading("Account",ui?.profiles?.find { it.id==ui.actorId }?.name,level=1)
+        Heading("Account",(ui?.profiles?.find { it.id==ui.actorId }?.name ?: "Your BabySteps account")+if(state.caregiver) " · Caregiver" else " · Parent",level=1)
+        Muted("Sign-in, recovery and your connected devices.")
         Ink(if(settings.internal.configured) "This device is connected" else "Connect this device")
         Muted("Use a passkey or linked Google account on the BabySteps website, then approve this device’s connection code.")
         Heading("Sign-in & security",level=3)
@@ -328,6 +341,8 @@ fun ConnectionCard(state: CareRepository.State=CareRepository.state.collectAsSta
         }
         message?.let { FieldNote(it) }
     }
+    // The account app keeps backups on its Account page, as the website does.
+    if(ui!=null && settings.internal.selected) DataBackups(ui,true)
     Panel {
         Disclosure("Advanced · legacy connection") {
         Muted("For older deployments only. The internal account connection is preferred.")

@@ -107,6 +107,26 @@ household hardware. Never run a whole connected-test suite on the nursery phone
 or family tablet. Wear's compact UI has no equivalent report/settings layouts;
 no watch installation is part of this release.
 
+### Web display parity — November 22, 2026
+
+The phone UI follows the PWA changes from October 28 to November 12: Home's
+Feed / Diaper / Sleep / Bath cards sit under the band, four across over the
+first row of a four-column quick-add grid (plain tiles, family color on the
+icon), with a gray foot that takes the family color once past due; the sleep
+card reads the next wake or nap from `SleepPrediction` (ported from
+`domain/sleepPrediction.ts`, cases in `CareDomainTest.kt`); Home's rows open
+that entry in the Log; each tab keeps its scroll. The header's sync icon spins
+through any sync and turns into an offline icon instead of a banner. Reports
+puts the four daily charts in one card (no second copy under the period),
+growth in three columns, Night & Day above the period control with Sleep
+averages under it, Feed → diaper as one card, and one feed clock chart (bars
+count feeds, a mark shows average length). Settings has the theme and Learn at
+the top; on the account path Data & backups lives on Account.
+
+Deliberate gaps: the Night & Day **Nursery camera** panel (Android does not
+read the camera kinds yet, see AGENTS.md), and the web's Light/Dark-only theme
+control (the phone keeps Auto).
+
 ### Writes and offline
 
 Every change is applied on screen at once and appended to a durable outbox
@@ -204,8 +224,6 @@ single shared bearer token, and every phone with it is the full view. Better:
   auth first).
 - Import currently adds only rows the sheet lacks; the web import also merges.
 - Night-shift backfill, if it is ever switched back on in the web app.
-- The Home sleep card's next sleep/wake estimate (`domain/sleepPrediction.ts`);
-  port it to a `SleepPrediction` object with its test cases.
 
 **Android-native extras**
 

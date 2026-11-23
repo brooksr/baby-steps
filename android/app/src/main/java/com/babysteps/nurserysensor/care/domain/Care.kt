@@ -201,6 +201,74 @@ object Diapers {
     }
 }
 
+/**
+ * `domain/sleepPrediction.ts`: the Home sleep card's next change — while asleep, about when
+ * this baby usually wakes; while awake, about when they usually go back down. Read only from
+ * logged sleeps, declining under three samples. A reading of the log, never sleep advice.
+ */
+object SleepPrediction {
+    private const val MINUTE=60_000.0
+    private const val DAY=24*60*MINUTE
+    private const val LOOKBACK_DAYS=14
+    private const val HALF_LIFE_DAYS=3.0
+    const val MIN_SAMPLES=3
+    private const val MAX_SLEEP_MINUTES=16*60.0
+    private const val MAX_WAKE_MINUTES=8*60.0
+    private const val MIN_WINDOW=15.0
+    private const val MAX_WINDOW=60.0
+
+    /** `transition` is "wake" while asleep and "sleep" while awake. */
+    data class Prediction(val transition: String,val isNight: Boolean,val expectedAt: Instant,val windowStart: Instant,val windowEnd: Instant,
+        val minutesAway: Long,val typicalMinutes: Long,val samples: Int)
+    private data class Sample(val at: Double,val minutes: Double,val night: Boolean)
+    private class Span(val start: Double,var end: Double)
+
+    /** Night runs 7pm–6am, by a sleep's start (or by waking, for a stretch awake). */
+    fun isNight(at: Double)=Instant.ofEpochMilli(at.toLong()).atZone(Dates.zone).hour.let { it>=19 || it<6 }
+    private fun weight(s: Sample,now: Double)=0.5.pow(max(0.0,(now-s.at)/DAY)/HALF_LIFE_DAYS)
+
+    /** Finished sleeps inside the lookback, oldest first, overlapping ones merged. */
+    private fun finished(events: List<CareEvent>,now: Double): List<Span> {
+        val spans=events.filter { it.type==EventType.SLEEP && it.end!=null }.map { Span(it.start.toEpochMilli().toDouble(),it.end!!.toEpochMilli().toDouble()) }
+            .filter { it.end>it.start && it.end<=now && now-it.end<=LOOKBACK_DAYS*DAY && (it.end-it.start)/MINUTE<=MAX_SLEEP_MINUTES }.sortedBy { it.start }
+        val merged=ArrayList<Span>()
+        spans.forEach { s -> val last=merged.lastOrNull(); if(last!=null && s.start<last.end) last.end=max(last.end,s.end) else merged.add(Span(s.start,s.end)) }
+        return merged
+    }
+
+    /** Same-kind samples when there are enough of them, every sample otherwise. */
+    private fun pick(samples: List<Sample>,night: Boolean)=samples.filter { it.night==night }.let { if(it.size>=MIN_SAMPLES) it else samples }
+
+    private fun build(transition: String,from: Double,samples: List<Sample>,night: Boolean,now: Double): Prediction? {
+        if(samples.size<MIN_SAMPLES) return null
+        val total=samples.sumOf { weight(it,now) }
+        val typical=samples.sumOf { it.minutes*weight(it,now) }/total
+        val spread=sqrt(samples.sumOf { weight(it,now)*(it.minutes-typical).pow(2) }/total)
+        val half=min(MAX_WINDOW,max(MIN_WINDOW,Math.round(spread).toDouble()))
+        val expected=from+typical*MINUTE
+        val windowEnd=expected+half*MINUTE
+        // Past the window by a whole typical stretch, the log went quiet.
+        if(now-windowEnd>typical*MINUTE) return null
+        return Prediction(transition,night,Instant.ofEpochMilli(expected.roundToLong()),Instant.ofEpochMilli((expected-half*MINUTE).roundToLong()),
+            Instant.ofEpochMilli(windowEnd.roundToLong()),Math.round((expected-now)/MINUTE),Math.round(typical),samples.size)
+    }
+
+    /** `asleepSince` is a sleep under way — a running timer or an open entry. */
+    fun predict(events: List<CareEvent>,asleepSince: Instant?,now: Instant=Dates.now()): Prediction? {
+        val t=now.toEpochMilli().toDouble()
+        val sleeps=finished(events,t)
+        if(asleepSince!=null) {
+            val start=asleepSince.toEpochMilli().toDouble(); val night=isNight(start)
+            return build("wake",start,pick(sleeps.map { Sample(it.end,(it.end-it.start)/MINUTE,isNight(it.start)) },night),night,t)
+        }
+        val last=sleeps.lastOrNull() ?: return null
+        val wakes=(1 until sleeps.size).map { i -> Sample(sleeps[i].start,(sleeps[i].start-sleeps[i-1].end)/MINUTE,isNight(sleeps[i-1].end)) }
+            .filter { it.minutes>0 && it.minutes<=MAX_WAKE_MINUTES }
+        val night=isNight(last.end)
+        return build("sleep",last.end,pick(wakes,night),night,t)
+    }
+}
+
 /** `domain/cadence.ts`: gentle nudges about the log, never medical guidance. */
 object Cadence {
     data class Reminder(val kind: String,val title: String,val message: String)

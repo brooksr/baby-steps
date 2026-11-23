@@ -63,6 +63,37 @@ class CareDomainTest {
         assertEquals(base.plusSeconds(18*3600),prediction.expectedAt)
     }
 
+    // sleepPrediction.test.ts: local wall-clock times, so night/day reads the same in any zone.
+    private fun sleepAt(day: Int,hour: Int,minute: Int=0)=at("2026-09-%02dT%02d:%02d".format(day,hour,minute))
+    private fun sleep(start: Instant,minutes: Long)=event("sleep",start.toString(),"endedAt" to start.plusSeconds(minutes*60).toString())
+    /** Three days of a 9am and a 1pm nap, 90 minutes each, with 2.5h up between. */
+    private fun napDays()=listOf(7,8,9).flatMap { listOf(sleep(sleepAt(it,9),90),sleep(sleepAt(it,13),90)) }
+
+    @Test fun sleepPredictionDeclinesWithTooFewSleeps() {
+        assertNull(SleepPrediction.predict(listOf(sleep(sleepAt(9,9),90),sleep(sleepAt(9,13),90)),null,sleepAt(9,15)))
+        assertNull(SleepPrediction.predict(emptyList(),sleepAt(9,15),sleepAt(9,15,30)))
+    }
+
+    @Test fun sleepPredictionReadsTheNextNapFromTimeAwake() {
+        val prediction=SleepPrediction.predict(napDays(),null,sleepAt(9,15))!!
+        assertEquals("sleep",prediction.transition); assertFalse(prediction.isNight)
+        assertEquals(150L,prediction.typicalMinutes); assertEquals(sleepAt(9,17),prediction.expectedAt); assertEquals(120L,prediction.minutesAway)
+        // The window stays between 15 minutes and an hour either side.
+        assertEquals(15L*60,prediction.windowEnd.epochSecond-prediction.expectedAt.epochSecond)
+        // Overlapping entries for the same sleep are one sleep.
+        assertEquals(150L,SleepPrediction.predict(napDays()+sleep(sleepAt(9,13,30),30),null,sleepAt(9,15))!!.typicalMinutes)
+        // Once the log has plainly gone quiet it says nothing.
+        assertNull(SleepPrediction.predict(napDays(),null,sleepAt(9,22)))
+    }
+
+    @Test fun sleepPredictionReadsWakingFromTheSameKindOfSleep() {
+        val events=napDays()+listOf(6,7,8).map { sleep(sleepAt(it,20),600) }
+        val nap=SleepPrediction.predict(events,sleepAt(10,9),sleepAt(10,9,30))!!
+        assertEquals("wake",nap.transition); assertEquals(90L,nap.typicalMinutes)
+        val night=SleepPrediction.predict(events,sleepAt(9,20),sleepAt(9,22))!!
+        assertTrue(night.isNight); assertEquals(600L,night.typicalMinutes); assertEquals(sleepAt(10,6),night.expectedAt)
+    }
+
     @Test fun feedReminderOnlyAfterThreeHoursAndNeverDuringATimer() {
         val events=listOf(event("feed","2026-10-16T13:00:00.000Z","method" to "nursing"))
         assertTrue(Cadence.reminders(events,false,Instant.parse("2026-10-16T15:30:00Z")).isEmpty())

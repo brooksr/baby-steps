@@ -62,7 +62,7 @@ fun ReportDetailDialog(metric: Metric,onClose: () -> Unit) {
                 Column(Modifier.weight(1f)) { Muted("REPORT DETAIL",size=11); Text(metric.title,style=display(22),color=p.ink) }
                 IconAction(Lucide.x,"Close report detail",onClick=onClose)
             }
-            Panel(event=metric.event) { Muted(metric.title); Text(metric.value.ifEmpty { "—" },style=display(30),color=p.ink) }
+            Panel(event=metric.event) { Muted(metric.title); if(metric.split.isNotEmpty()) MetricSplit(metric.split) else Text(metric.value.ifEmpty { "—" },style=display(30),color=p.ink) }
             if(metric.notes.isNotEmpty()) Column(verticalArrangement=Arrangement.spacedBy(6.dp)) {
                 Text("In this report",style=display(16),color=p.ink)
                 metric.notes.distinct().filter { it!=metric.value }.forEach { Row { Muted("•  "); Ink(it,size=14,weight=500) } }
