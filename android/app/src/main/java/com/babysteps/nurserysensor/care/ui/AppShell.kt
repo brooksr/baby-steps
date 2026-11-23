@@ -125,12 +125,16 @@ fun CareApp(nursery: @Composable () -> Unit) {
         // The stored person may have been archived on another device: land on whoever is first.
         val profile=active.find { it.id==activeId } ?: active.firstOrNull { it.isChild } ?: active.firstOrNull()
 
+        // The Nursery tab (this phone as a sound sensor) only where it's used: the nursery camera replaced it.
+        val sensor=remember(tab) { NurseryCamera(context).sensorTab || com.babysteps.nurserysensor.monitoring.MonitoringPreferences(context).wanted }
+        val tabs=(if(state.caregiver) listOf(Tab.HOME,Tab.CARE,Tab.ACCOUNT) else if(profile?.isParent==true) PARENT_TABS else if(profile!=null) CHILD_TABS else listOf(Tab.HOME,Tab.NURSERY))
+            .filter { it!=Tab.NURSERY || sensor }
         Scaffold(containerColor=p.page,snackbarHost={ SnackbarHost(snackbar) },
-            // Before the first read there is no one to show, but the nursery monitor must stay one tap away.
-            bottomBar={ BottomBar(if(state.caregiver) listOf(Tab.HOME,Tab.CARE,Tab.ACCOUNT) else if(profile?.isParent==true) PARENT_TABS else if(profile!=null) CHILD_TABS else listOf(Tab.HOME,Tab.NURSERY),tab) { tab=it; if(it==Tab.LOG) logFilter=null } }
+            // Before the first read there is no one to show, but a sensor phone's monitor must stay one tap away.
+            bottomBar={ BottomBar(tabs,tab) { tab=it; if(it==Tab.LOG) logFilter=null } }
         ) { padding ->
             Column(Modifier.fillMaxSize().padding(padding)) {
-                if(tab==Tab.NURSERY) { Box(Modifier.weight(1f)) { nursery() }; return@Column }
+                if(tab==Tab.NURSERY && sensor) { Box(Modifier.weight(1f)) { nursery() }; return@Column }
                 if(profile==null) { ConnectScreen(state); return@Column }
                 val allowed=if(state.caregiver) listOf(Tab.HOME,Tab.CARE,Tab.ACCOUNT) else if(profile.isParent) PARENT_TABS else CHILD_TABS
                 val view=if(tab in allowed || tab==Tab.LEARN || tab==Tab.ACCOUNT) tab else Tab.HOME

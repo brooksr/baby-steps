@@ -89,6 +89,11 @@ class NurseryCamera(context: Context) {
         get()=prefs.getBoolean("zoom",false)
         set(value) { prefs.edit().putBoolean("zoom",value).apply() }
 
+    /** Show the Nursery tab (this phone as the nursery sound sensor). Off by default since the camera replaced it; a phone already monitoring keeps it. */
+    var sensorTab: Boolean
+        get()=prefs.getBoolean("sensor-tab",false)
+        set(value) { prefs.edit().putBoolean("sensor-tab",value).apply() }
+
     val configured get()=url.startsWith("rtsp://")
 
     fun streamUrl(hd: Boolean)=streamUrl(url,hd)
@@ -317,6 +322,7 @@ fun NurseryCameraSettings() {
     val camera=remember { NurseryCamera(context) }
     var url by remember { mutableStateOf(camera.url) }
     var stats by remember { mutableStateOf(camera.statsUrl) }
+    var sensorTab by remember { mutableStateOf(camera.sensorTab) }
     val p=LocalPalette.current
     Panel {
         Heading("Nursery camera",level=2)
@@ -329,6 +335,13 @@ fun NurseryCameraSettings() {
         Row(horizontalArrangement=Arrangement.spacedBy(8.dp)) {
             Button({ camera.url=url; camera.statsUrl=stats }) { Text("Save") }
             if(camera.configured) TextButton({ camera.url=""; url="" }) { Text("Remove",color=p.danger) }
+        }
+        Row(verticalAlignment=Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text("Use this phone as a sound sensor",style=body(14,600))
+                Muted("Shows the Nursery tab, for a phone left in the nursery to listen. Not needed with the camera.",size=12)
+            }
+            Switch(sensorTab,{ sensorTab=it; camera.sensorTab=it })
         }
     }
 }
