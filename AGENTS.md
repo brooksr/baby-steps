@@ -804,7 +804,7 @@ stays on the phone.
   down by up to 20 dB, so cries and fussing stand out; the header's **Filter**
   switches it (on by default, per phone) and the sound bars read the unfiltered
   stream. Over the
-  picture: sound bars (`LevelMeter`, a Media3 audio processor, before volume),
+  picture: sound bars (`LevelMeter`, a Media3 audio processor, before volume; they read loudness above the learned background, `Background`, so they stay flat on the white-noise machine alone),
   an estimate of how far behind live it is (buffer + camera), and KPIs from the
   home server's analyzer (HomeLab `cameras/analyzer`, read-only `GET /live` on
   the LAN, `NurseryStats.kt`): in bed, asleep, time to settle, last 12 h totals.
