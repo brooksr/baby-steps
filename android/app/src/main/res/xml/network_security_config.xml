@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- HTTPS everywhere, except the home server's nursery analyzer on the LAN (live-view sleep stats,
+     GET /live, NurseryStats.kt), which has no certificate and is reachable on home Wi-Fi only. -->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="false" />
+    <domain-config cleartextTrafficPermitted="true">
+        <domain includeSubdomains="false">192.168.254.25</domain>
+    </domain-config>
+</network-security-config>

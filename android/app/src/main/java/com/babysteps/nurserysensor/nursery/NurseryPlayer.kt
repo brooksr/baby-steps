@@ -1,0 +1,207 @@
+package com.babysteps.nurserysensor.nursery
+
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.app.Service
+import android.content.Context
+import android.content.Intent
+import android.content.pm.ServiceInfo
+import android.os.Build
+import android.os.Handler
+import android.os.IBinder
+import android.os.Looper
+import androidx.annotation.OptIn
+import androidx.media3.common.AudioAttributes
+import androidx.media3.common.C
+import androidx.media3.common.MediaItem
+import androidx.media3.common.PlaybackException
+import androidx.media3.common.Player
+import androidx.media3.common.audio.AudioProcessor
+import androidx.media3.common.audio.BaseAudioProcessor
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.exoplayer.DefaultLoadControl
+import androidx.media3.exoplayer.DefaultRenderersFactory
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.audio.AudioSink
+import androidx.media3.exoplayer.audio.DefaultAudioSink
+import androidx.media3.exoplayer.rtsp.RtspMediaSource
+import com.babysteps.nurserysensor.R
+import kotlinx.coroutines.flow.MutableStateFlow
+import java.nio.ByteBuffer
+import kotlin.math.log10
+import kotlin.math.sqrt
+
+/**
+ * The nursery camera's stream, kept outside any screen so its sound carries on
+ * with the screen off or the app in the background, and the picture is back the
+ * moment the live view reopens (the player is reused, not reconnected).
+ * [NurseryListenService] keeps the app in the foreground while it plays, with a
+ * notification to return or stop. Closing the live view stops it.
+ */
+@OptIn(UnstableApi::class)
+object NurseryPlayer {
+    val meter = LevelMeter()
+    /** The stream failed; it retries by itself every few seconds while the live view is on. */
+    val failed = MutableStateFlow(false)
+    /** Bumped on every stop, so an open live view can close when the notification's Stop is used. */
+    val stops = MutableStateFlow(0)
+    var muted = false
+        set(value) { field = value; player?.volume = if (value) 0f else 1f }
+
+    private var player: ExoPlayer? = null
+    private var source: String? = null
+    private val main = Handler(Looper.getMainLooper())
+
+    val playing get() = player != null
+
+    /** The player for [url], reusing the running one when it's the same stream. */
+    fun play(context: Context, url: String): ExoPlayer {
+        val app = context.applicationContext
+        player?.let { if (source == url) return it; it.release() }
+        meter.clear()
+        failed.value = false
+        val renderers = object : DefaultRenderersFactory(app) {
+            override fun buildAudioSink(context: Context, enableFloatOutput: Boolean, enableAudioTrackPlaybackParams: Boolean): AudioSink =
+                DefaultAudioSink.Builder(context).setAudioProcessors(arrayOf<AudioProcessor>(meter)).build()
+        }
+        val p = ExoPlayer.Builder(app, renderers)
+            // A monitor wants to be close to live, not smooth: keep the buffer short.
+            .setLoadControl(DefaultLoadControl.Builder().setBufferDurationsMs(1_000, 3_000, 300, 600).build())
+            // Wi-Fi and CPU stay awake while it plays with the screen off.
+            .setWakeMode(C.WAKE_MODE_NETWORK)
+            // Not paused or ducked by other sounds: it's a monitor.
+            .setAudioAttributes(AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_MOVIE).build(), false)
+            .build()
+        p.setMediaSource(RtspMediaSource.Factory().setForceUseRtpTcp(true).setTimeoutMs(8_000)
+            .createMediaSource(MediaItem.fromUri(url)))
+        p.addListener(object : Player.Listener {
+            override fun onPlayerError(error: PlaybackException) {
+                failed.value = true
+                main.postDelayed({ if (player === p) p.prepare() }, 5_000)
+            }
+            override fun onPlaybackStateChanged(state: Int) { if (state == Player.STATE_READY) failed.value = false }
+        })
+        p.volume = if (muted) 0f else 1f
+        p.playWhenReady = true
+        p.prepare()
+        player = p
+        source = url
+        runCatching { app.startForegroundService(Intent(app, NurseryListenService::class.java)) }
+        return p
+    }
+
+    fun retry() { player?.prepare() }
+
+    /** How much is buffered ahead of what's playing: roughly how far behind live it is, plus the camera's own ~0.5 s. */
+    fun bufferedMs(): Long? = player?.totalBufferedDuration
+
+    fun stop(context: Context) {
+        main.removeCallbacksAndMessages(null)
+        player?.release()
+        player = null
+        source = null
+        failed.value = false
+        meter.clear()
+        stops.value++
+        context.applicationContext.stopService(Intent(context.applicationContext, NurseryListenService::class.java))
+    }
+}
+
+/**
+ * Passes the decoded sound through untouched and keeps its level, 20 readings a
+ * second, for the live view's sound bars. Runs before the volume is applied, so
+ * the bars still move while muted.
+ */
+@OptIn(UnstableApi::class)
+class LevelMeter : BaseAudioProcessor() {
+    private val history = FloatArray(SIZE)
+    private var next = 0
+    private var sum = 0.0
+    private var count = 0
+    private var chunk = 800
+    private var channels = 1
+
+    override fun onConfigure(inputAudioFormat: AudioProcessor.AudioFormat): AudioProcessor.AudioFormat {
+        if (inputAudioFormat.encoding != C.ENCODING_PCM_16BIT) throw AudioProcessor.UnhandledAudioFormatException(inputAudioFormat)
+        channels = inputAudioFormat.channelCount
+        chunk = inputAudioFormat.sampleRate * channels / 20
+        return inputAudioFormat
+    }
+
+    override fun queueInput(inputBuffer: ByteBuffer) {
+        val out = replaceOutputBuffer(inputBuffer.remaining())
+        while (inputBuffer.remaining() >= 2) {
+            val s = inputBuffer.short
+            out.putShort(s)
+            sum += s.toDouble() * s
+            if (++count >= chunk) {
+                add(level(sqrt(sum / count) / 32768.0))
+                sum = 0.0; count = 0
+            }
+        }
+        out.flip()
+    }
+
+    @Synchronized private fun add(value: Float) { history[next] = value; next = (next + 1) % SIZE }
+
+    /** The last [SIZE] readings, oldest first, each 0 (silence) to 1 (loud). */
+    @Synchronized fun recent(): FloatArray = FloatArray(SIZE) { history[(next + it) % SIZE] }
+
+    @Synchronized fun clear() { history.fill(0f); sum = 0.0; count = 0 }
+
+    override fun onFlush() { sum = 0.0; count = 0 }
+
+    companion object {
+        const val SIZE = 40
+        /** RMS (0..1) to bar height: -60 dBFS and below is empty, -10 dBFS and above full. */
+        fun level(rms: Double): Float = if (rms <= 0) 0f else ((20 * log10(rms) + 60) / 50).toFloat().coerceIn(0f, 1f)
+    }
+}
+
+/** Keeps the nursery sound playing in the background; its notification returns to the live view or stops it. */
+class NurseryListenService : Service() {
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (intent?.action == ACTION_STOP || !NurseryPlayer.playing) {
+            if (NurseryPlayer.playing) NurseryPlayer.stop(this)
+            stopSelf()
+            return START_NOT_STICKY
+        }
+        getSystemService(NotificationManager::class.java).createNotificationChannel(
+            NotificationChannel(CHANNEL, "Nursery live sound", NotificationManager.IMPORTANCE_LOW))
+        if (Build.VERSION.SDK_INT >= 29) startForeground(NOTIFICATION_ID, notification(), ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK)
+        else startForeground(NOTIFICATION_ID, notification())
+        return START_NOT_STICKY
+    }
+
+    private fun notification(): Notification {
+        // Like tapping the app icon: back to the running app, where the live view is still open.
+        val open = PendingIntent.getActivity(this, 0, packageManager.getLaunchIntentForPackage(packageName),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+        val stop = PendingIntent.getService(this, 1, Intent(this, NurseryListenService::class.java).setAction(ACTION_STOP),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+        return Notification.Builder(this, CHANNEL)
+            .setSmallIcon(R.drawable.ic_notification)
+            .setContentTitle("Listening to the nursery")
+            .setContentText("Tap to see the camera")
+            .setContentIntent(open).setOngoing(true).setShowWhen(false)
+            .setCategory(Notification.CATEGORY_SERVICE)
+            .addAction(Notification.Action.Builder(null, "Stop", stop).build())
+            .build()
+    }
+
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        // Swiped away from recents: stop listening with it.
+        NurseryPlayer.stop(this)
+        super.onTaskRemoved(rootIntent)
+    }
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    companion object {
+        const val CHANNEL = "nursery_live"
+        const val ACTION_STOP = "com.babysteps.nurserysensor.NURSERY_LIVE_STOP"
+        const val NOTIFICATION_ID = 30
+    }
+}

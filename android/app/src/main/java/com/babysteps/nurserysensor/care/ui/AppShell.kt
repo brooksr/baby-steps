@@ -105,7 +105,8 @@ fun CareApp(nursery: @Composable () -> Unit) {
         var deleting by remember { mutableStateOf<CareEvent?>(null) }
         val scope=rememberCoroutineScope()
         var syncing by remember { mutableStateOf(false) }
-        var live by rememberSaveable { mutableStateOf(false) }
+        // Still listening in the background (e.g. the app was closed by the system): reopen the live view.
+        var live by rememberSaveable { mutableStateOf(com.babysteps.nurserysensor.nursery.NurseryPlayer.playing) }
         val snackbar=remember { SnackbarHostState() }
 
         LaunchedEffect(refused) { refused?.let { snackbar.showSnackbar("Not saved: $it"); CareRepository.clearRefused() } }

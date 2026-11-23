@@ -7,14 +7,22 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import android.view.WindowManager
 import androidx.annotation.OptIn
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -22,20 +30,29 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
-import androidx.media3.common.MediaItem
-import androidx.media3.common.PlaybackException
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
-import androidx.media3.exoplayer.ExoPlayer
-import androidx.media3.exoplayer.rtsp.RtspMediaSource
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
+import com.babysteps.nurserysensor.nursery.LevelMeter
+import com.babysteps.nurserysensor.nursery.NurseryPlayer
+import com.babysteps.nurserysensor.nursery.NurseryStats
+import kotlinx.coroutines.delay
+import java.util.Locale
 
 /**
  * The nursery camera's live view — Android only, like the Nursery tab. The phone
  * plays the camera's own RTSP stream straight off the home network, so video and
  * sound never leave the house; the camera is blocked from the internet, so away
  * from home Wi-Fi there is nothing to reach and the view says so.
+ *
+ * The stream lives in [NurseryPlayer], so the sound keeps playing with the screen
+ * off or the app in the background, and reopening shows the picture at once. Over
+ * the picture: sound bars, how far behind live it is, and the home server's
+ * analyzer KPIs (time in bed, asleep, to settle, the last 12 h) when its address is set.
  *
  * The stream address (with its login) lives in this phone's private preferences
  * (app backup is disabled), set in Settings → Nursery camera. Nothing about the
@@ -54,6 +71,11 @@ class NurseryCamera(context: Context) {
         get()=prefs.getBoolean("hd",false)
         set(value) { prefs.edit().putBoolean("hd",value).apply() }
 
+    /** The home server's analyzer (HomeLab `cameras/analyzer`, GET /live), e.g. `http://192.168.254.25:8793`: the live view's sleep stats. */
+    var statsUrl: String
+        get()=prefs.getString("stats-url","")!!
+        set(value) { prefs.edit().putString("stats-url",value.trim()).apply() }
+
     val configured get()=url.startsWith("rtsp://")
 
     fun streamUrl(hd: Boolean)=streamUrl(url,hd)
@@ -70,18 +92,24 @@ fun NurseryLiveDialog(onClose: () -> Unit) {
     val context=LocalContext.current
     val camera=remember { NurseryCamera(context) }
     var hd by remember { mutableStateOf(camera.hd) }
-    var muted by remember { mutableStateOf(false) }
-    var problem by remember { mutableStateOf<String?>(null) }
+    var muted by remember { mutableStateOf(NurseryPlayer.muted) }
+    val failed by NurseryPlayer.failed.collectAsState()
     var buffering by remember { mutableStateOf(true) }
-    var attempt by remember { mutableIntStateOf(0) }
+    var details by remember { mutableStateOf(true) }
     // Android 17 keeps apps off the home network until the person allows it.
     val needsPermission=Build.VERSION.SDK_INT>=37
     fun allowed()=!needsPermission || context.checkSelfPermission(LOCAL_NETWORK)==PackageManager.PERMISSION_GRANTED
     var local by remember { mutableStateOf(allowed()) }
     val ask=rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { local=it }
     LaunchedEffect(Unit) { if(!local && camera.configured) ask.launch(LOCAL_NETWORK) }
+    // Closing stops the sound; leaving the app (or the screen going off) doesn't.
+    val close={ NurseryPlayer.stop(context); onClose() }
+    // The notification's Stop closes the view too.
+    val stops by NurseryPlayer.stops.collectAsState()
+    val opened=remember { NurseryPlayer.stops.value }
+    LaunchedEffect(stops) { if(stops!=opened) onClose() }
 
-    Dialog(onDismissRequest=onClose,properties=DialogProperties(usePlatformDefaultWidth=false,decorFitsSystemWindows=false)) {
+    Dialog(onDismissRequest=close,properties=DialogProperties(usePlatformDefaultWidth=false,decorFitsSystemWindows=false)) {
         Box(Modifier.fillMaxSize().background(Color.Black)) {
             if(!camera.configured) {
                 Column(Modifier.align(Alignment.Center).padding(24.dp),verticalArrangement=Arrangement.spacedBy(8.dp)) {
@@ -95,54 +123,149 @@ fun NurseryLiveDialog(onClose: () -> Unit) {
                     OutlinedButton({ ask.launch(LOCAL_NETWORK) }) { Text("Allow",color=Color.White) }
                 }
             } else {
-                val player=remember(hd,attempt) {
-                    ExoPlayer.Builder(context).build().apply {
-                        // TCP: one connection that survives Wi-Fi hiccups better than RTP over UDP.
-                        setMediaSource(RtspMediaSource.Factory().setForceUseRtpTcp(true).setTimeoutMs(8_000)
-                            .createMediaSource(MediaItem.fromUri(camera.streamUrl(hd))))
-                        playWhenReady=true
-                        prepare()
-                    }
-                }
-                LaunchedEffect(player,muted) { player.volume=if(muted) 0f else 1f }
+                // The running player is reused, so coming back shows the picture straight away.
+                val player=remember(hd) { NurseryPlayer.play(context,camera.streamUrl(hd)) }
                 DisposableEffect(player) {
-                    problem=null; buffering=true
+                    buffering=player.playbackState!=Player.STATE_READY
                     val listener=object : Player.Listener {
                         override fun onPlaybackStateChanged(state: Int) { buffering=state==Player.STATE_BUFFERING || state==Player.STATE_IDLE }
-                        override fun onPlayerError(error: PlaybackException) {
-                            problem="Can't reach the nursery camera. Live view works on home Wi-Fi."
-                        }
                     }
                     player.addListener(listener)
-                    onDispose { player.removeListener(listener); player.release() }
+                    onDispose { player.removeListener(listener) }
                 }
                 AndroidView({ PlayerView(it).apply {
                     useController=false
                     resizeMode=AspectRatioFrameLayout.RESIZE_MODE_FIT
                     keepScreenOn=true
-                } },Modifier.fillMaxSize(),update={ it.player=player })
-                if(problem!=null) Column(Modifier.align(Alignment.Center).padding(24.dp),horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.spacedBy(12.dp)) {
-                    Text(problem!!,style=body(15,600),color=Color.White)
-                    OutlinedButton({ attempt++ }) { Text("Try again",color=Color.White) }
+                } },Modifier.fillMaxSize().clickable(interactionSource=null,indication=null) { details=!details },
+                    update={ it.player=player },onRelease={ it.player=null })
+                if(failed) Column(Modifier.align(Alignment.Center).padding(24.dp),horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.spacedBy(12.dp)) {
+                    Text("Can't reach the nursery camera. Live view works on home Wi-Fi.",style=body(15,600),color=Color.White)
+                    Text("Trying again…",style=body(13),color=Color.White.copy(alpha=0.7f))
+                    OutlinedButton({ NurseryPlayer.retry() }) { Text("Try now",color=Color.White) }
                 } else if(buffering) CircularProgressIndicator(Modifier.align(Alignment.Center),color=Color.White)
+                if(details) LiveDetails(camera.statsUrl,Modifier.align(Alignment.BottomCenter))
             }
-            Row(Modifier.align(Alignment.TopCenter).fillMaxWidth().statusBarsPadding().padding(12.dp),verticalAlignment=Alignment.CenterVertically) {
-                Text("Nursery · live",style=body(16,700),color=Color.White,modifier=Modifier.weight(1f))
+            Row(Modifier.align(Alignment.TopCenter).fillMaxWidth().background(Brush.verticalGradient(listOf(Color.Black.copy(alpha=0.6f),Color.Transparent)))
+                    .statusBarsPadding().padding(12.dp),verticalAlignment=Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("Nursery · live",style=body(16,700),color=Color.White)
+                    if(camera.configured && local) LiveDelay()
+                }
                 if(camera.configured) {
                     TextButton({ hd=!hd; camera.hd=hd }) { Text(if(hd) "HD" else "SD",style=body(14,700),color=Color.White) }
-                    IconButton({ muted=!muted }) { Icon(if(muted) Lucide.volumeOff else Lucide.volume,if(muted) "Unmute" else "Mute",tint=Color.White) }
+                    IconButton({ muted=!muted; NurseryPlayer.muted=muted }) { Icon(if(muted) Lucide.volumeOff else Lucide.volume,if(muted) "Unmute" else "Mute",tint=Color.White) }
                 }
-                TextButton(onClose) { Text("Close",style=body(14,700),color=Color.White) }
+                TextButton(close) { Text("Close",style=body(14,700),color=Color.White) }
             }
         }
     }
-    // Keep the screen awake while watching, as a monitor would.
+    // Keep the screen awake while watching, as a monitor would; the power button still turns it off and the sound carries on.
     val window=(context as? android.app.Activity)?.window
+    // Waking the phone goes straight back to the picture, over the lock screen, like a monitor;
+    // only while the live view is open (closing it hands the phone back to the lock screen).
+    val activity=context as? android.app.Activity
     DisposableEffect(window) {
         window?.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-        onDispose { window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) }
+        if(Build.VERSION.SDK_INT>=27) activity?.setShowWhenLocked(true)
+        onDispose {
+            window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            if(Build.VERSION.SDK_INT>=27) activity?.setShowWhenLocked(false)
+        }
     }
 }
+
+/** How far behind live the picture is: what's buffered on the phone plus the camera's own encoding (~0.5 s). */
+@Composable
+private fun LiveDelay() {
+    var ms by remember { mutableStateOf<Long?>(null) }
+    LaunchedEffect(Unit) { while(true) { ms=NurseryPlayer.bufferedMs(); delay(1_000) } }
+    val text=ms?.let { "≈ ${String.format(Locale.US,"%.1f",(it+CAMERA_DELAY_MS)/1000.0)} s behind live" } ?: "connecting…"
+    Text(text,style=body(12,600),color=Color.White.copy(alpha=0.75f))
+}
+
+/** Sound bars and the analyzer's KPIs over the bottom of the picture; tap the picture to hide them. */
+@Composable
+private fun LiveDetails(statsUrl: String,modifier: Modifier) {
+    var stats by remember { mutableStateOf<NurseryStats?>(null) }
+    var fetchedAt by remember { mutableLongStateOf(0L) }
+    var unreachable by remember { mutableStateOf(false) }
+    var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    val lifecycle=LocalLifecycleOwner.current.lifecycle
+    if(statsUrl.isNotBlank()) LaunchedEffect(statsUrl) {
+        // Only while it's on screen: the background sound doesn't need numbers.
+        lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            while(true) {
+                val got=NurseryStats.fetch(statsUrl)
+                if(got!=null) { stats=got; fetchedAt=System.currentTimeMillis() }
+                unreachable=got==null
+                delay(5_000)
+            }
+        }
+    }
+    LaunchedEffect(Unit) { while(true) { now=System.currentTimeMillis(); delay(1_000) } }
+    val since=if(fetchedAt==0L) 0L else (now-fetchedAt)/1000
+    Column(modifier.fillMaxWidth().background(Brush.verticalGradient(listOf(Color.Transparent,Color.Black.copy(alpha=0.75f))))
+            .navigationBarsPadding().padding(horizontal=16.dp).padding(top=28.dp,bottom=12.dp),verticalArrangement=Arrangement.spacedBy(10.dp)) {
+        SoundBars(Modifier.fillMaxWidth().height(36.dp))
+        val s=stats
+        if(statsUrl.isBlank()) Text("Add the home server's address in Settings → Nursery camera to see sleep stats here.",style=body(12),color=Color.White.copy(alpha=0.7f))
+        else if(s==null) Text(if(unreachable) "Sleep stats unavailable (home Wi-Fi only)." else "Loading sleep stats…",style=body(12),color=Color.White.copy(alpha=0.7f))
+        else {
+            // Durations keep counting between the 5-second reports.
+            fun live(v: Long?)=v?.plus(since)
+            Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(8.dp)) {
+                Text(s.headline,style=display(20),color=if(s.crying) Color(0xFFFF8A80) else if(s.fussing) Color(0xFFFFD180) else Color.White)
+                Text(when {
+                    s.asleep!=null -> "for ${NurseryStats.duration(live(s.asleep))}"
+                    s.lastCryAgo!=null && !s.crying -> "last cry ${NurseryStats.duration(live(s.lastCryAgo))} ago"
+                    else -> ""
+                },style=body(13,600),color=Color.White.copy(alpha=0.8f))
+            }
+            Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween) {
+                Kpi("In bed",NurseryStats.duration(live(s.inBed)))
+                Kpi("Asleep",NurseryStats.duration(live(s.asleep)))
+                Kpi(if(s.asleep!=null) "Took to settle" else "Settling for",NurseryStats.duration(if(s.asleep!=null) s.settle else live(s.settle)))
+                Kpi("Moves/min","${s.movesPerMinute}")
+            }
+            Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween) {
+                Kpi("Slept · ${s.windowHours} h",NurseryStats.duration(s.totalAsleep+(if(s.asleep!=null) since else 0)))
+                Kpi("Longest",NurseryStats.duration(s.longestSleep))
+                Kpi("Wakes","${s.wakes}")
+                Kpi("Cries","${s.cries}")
+            }
+            Text(if(s.video!="ok") "Camera picture ${if(s.video=="dark") "too dark to judge" else "not reaching the analyzer"} · report ${since}s old"
+                 else "Report ${(s.reportAge ?: 0)+since}s behind the camera · updates every 5 s",
+                style=body(11),color=Color.White.copy(alpha=0.6f))
+        }
+    }
+}
+
+@Composable
+private fun Kpi(label: String,value: String) {
+    Column(Modifier.widthIn(min=64.dp)) {
+        Text(value,style=body(17,700),color=Color.White)
+        Text(label,style=body(11),color=Color.White.copy(alpha=0.65f))
+    }
+}
+
+/** The last two seconds of sound, newest on the right: green, amber when loud, red when very loud. */
+@Composable
+private fun SoundBars(modifier: Modifier) {
+    var levels by remember { mutableStateOf(FloatArray(LevelMeter.SIZE)) }
+    LaunchedEffect(Unit) { while(true) { levels=NurseryPlayer.meter.recent(); delay(50) } }
+    Canvas(modifier.semantics { contentDescription="Nursery sound level" }) {
+        val gap=3.dp.toPx()
+        val w=(size.width-gap*(levels.size-1))/levels.size
+        levels.forEachIndexed { i,v ->
+            val h=maxOf(2.dp.toPx(),v*size.height)
+            val color=when { v>0.8f -> Color(0xFFFF6E6E); v>0.55f -> Color(0xFFFFC857); else -> Color(0xFF7BE0A1) }
+            drawRoundRect(color,topLeft=Offset(i*(w+gap),size.height-h),size=Size(w,h),cornerRadius=CornerRadius(w/3))
+        }
+    }
+}
+
+private const val CAMERA_DELAY_MS=500L
 
 private const val LOCAL_NETWORK="android.permission.ACCESS_LOCAL_NETWORK"
 
@@ -152,14 +275,18 @@ fun NurseryCameraSettings() {
     val context=LocalContext.current
     val camera=remember { NurseryCamera(context) }
     var url by remember { mutableStateOf(camera.url) }
+    var stats by remember { mutableStateOf(camera.statsUrl) }
     val p=LocalPalette.current
     Panel {
         Heading("Nursery camera",level=2)
         Muted("For the live view (camera button at the top). Paste the camera's RTSP address, e.g. rtsp://user:password@192.168.254.167:554/ch0. It stays on this phone and only works on home Wi-Fi.",size=13)
         OutlinedTextField(url,{ url=it },Modifier.fillMaxWidth(),singleLine=true,label={ Text("Stream address") },
             visualTransformation=PasswordVisualTransformation(),keyboardOptions=KeyboardOptions(keyboardType=KeyboardType.Uri))
+        OutlinedTextField(stats,{ stats=it },Modifier.fillMaxWidth(),singleLine=true,label={ Text("Sleep stats address (optional)") },
+            supportingText={ Text("The home server's nursery analyzer, e.g. http://192.168.254.25:8793") },
+            keyboardOptions=KeyboardOptions(keyboardType=KeyboardType.Uri))
         Row(horizontalArrangement=Arrangement.spacedBy(8.dp)) {
-            Button({ camera.url=url }) { Text("Save") }
+            Button({ camera.url=url; camera.statsUrl=stats }) { Text("Save") }
             if(camera.configured) TextButton({ camera.url=""; url="" }) { Text("Remove",color=p.danger) }
         }
     }

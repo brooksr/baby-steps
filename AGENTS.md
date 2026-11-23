@@ -794,6 +794,19 @@ stays on the phone.
   runtime `ACCESS_LOCAL_NETWORK` permission for any LAN connection, which the
   view requests. The PWA has no live view (deliberate: it is reachable from the
   internet through Funnel).
+  The stream lives in `nursery/NurseryPlayer.kt` (not the screen): a
+  `mediaPlayback` foreground service (`NurseryListenService`) keeps the sound
+  playing with the screen off or the app in the background, and reopening reuses
+  the player, so the picture is back at once; while open the view shows over the
+  lock screen. Closing the view (or the notification's Stop) ends it. Over the
+  picture: sound bars (`LevelMeter`, a Media3 audio processor, before volume),
+  an estimate of how far behind live it is (buffer + camera), and KPIs from the
+  home server's analyzer (HomeLab `cameras/analyzer`, read-only `GET /live` on
+  the LAN, `NurseryStats.kt`): in bed, asleep, time to settle, last 12 h totals.
+  That address is per phone (Settings → Nursery camera) and is plain HTTP, so
+  `res/xml/network_security_config.xml` allows cleartext for that one LAN host
+  only. These numbers are the camera's guesses for watching live; they are
+  never written as BabySteps events.
 - **Camera sensors may claim sight (2026-11-22).** A nursery camera (the
   HomeLab analyzer, enrolled as a `nursery` native device) sends two more
   kinds through the internal backend's `nursery-delivery` only: `motion`
