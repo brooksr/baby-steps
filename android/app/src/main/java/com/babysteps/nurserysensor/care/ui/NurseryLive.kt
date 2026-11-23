@@ -9,6 +9,8 @@ import android.view.WindowManager
 import androidx.annotation.OptIn
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.text.KeyboardOptions
@@ -16,7 +18,13 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.unit.IntSize
+import android.view.LayoutInflater
+import com.babysteps.nurserysensor.R
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
@@ -76,6 +84,11 @@ class NurseryCamera(context: Context) {
         get()=prefs.getString("stats-url","")!!
         set(value) { prefs.edit().putString("stats-url",value.trim()).apply() }
 
+    /** Zoomed and turned onto the baby (where the home server's analyzer last found him) instead of the whole room. */
+    var zoom: Boolean
+        get()=prefs.getBoolean("zoom",false)
+        set(value) { prefs.edit().putBoolean("zoom",value).apply() }
+
     val configured get()=url.startsWith("rtsp://")
 
     fun streamUrl(hd: Boolean)=streamUrl(url,hd)
@@ -96,6 +109,9 @@ fun NurseryLiveDialog(onClose: () -> Unit) {
     val failed by NurseryPlayer.failed.collectAsState()
     var buffering by remember { mutableStateOf(true) }
     var details by remember { mutableStateOf(true) }
+    var zoom by remember { mutableStateOf(camera.zoom) }
+    val feed=rememberStatsFeed(camera.statsUrl)
+    val view=feed.stats?.view
     // Android 17 keeps apps off the home network until the person allows it.
     val needsPermission=Build.VERSION.SDK_INT>=37
     fun allowed()=!needsPermission || context.checkSelfPermission(LOCAL_NETWORK)==PackageManager.PERMISSION_GRANTED
@@ -133,18 +149,28 @@ fun NurseryLiveDialog(onClose: () -> Unit) {
                     player.addListener(listener)
                     onDispose { player.removeListener(listener) }
                 }
-                AndroidView({ PlayerView(it).apply {
+                // Zoom: scale, turn and move the picture so he fills the screen head-up (a TextureView, so it can be transformed).
+                var area by remember { mutableStateOf(IntSize.Zero) }
+                val target=if(zoom && view!=null && area!=IntSize.Zero) NurseryStats.zoom(area.width.toFloat(),area.height.toFloat(),
+                    player.videoSize.let { if(it.width>0 && it.height>0) it.width.toFloat()/it.height else 16f/9 },view) else NurseryStats.Zoom.NONE
+                val scale by animateFloatAsState(target.scale,tween(600),label="zoom")
+                val moveX by animateFloatAsState(target.x,tween(600),label="zoomX")
+                val moveY by animateFloatAsState(target.y,tween(600),label="zoomY")
+                val turn by animateFloatAsState(target.rotation,tween(600),label="turn")
+                AndroidView({ (LayoutInflater.from(it).inflate(R.layout.nursery_player,null) as PlayerView).apply {
                     useController=false
                     resizeMode=AspectRatioFrameLayout.RESIZE_MODE_FIT
                     keepScreenOn=true
-                } },Modifier.fillMaxSize().clickable(interactionSource=null,indication=null) { details=!details },
+                } },Modifier.fillMaxSize().clipToBounds().onSizeChanged { area=it }
+                    .graphicsLayer { scaleX=scale; scaleY=scale; translationX=moveX; translationY=moveY; rotationZ=turn }
+                    .clickable(interactionSource=null,indication=null) { details=!details },
                     update={ it.player=player },onRelease={ it.player=null })
                 if(failed) Column(Modifier.align(Alignment.Center).padding(24.dp),horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.spacedBy(12.dp)) {
                     Text("Can't reach the nursery camera. Live view works on home Wi-Fi.",style=body(15,600),color=Color.White)
                     Text("Trying again…",style=body(13),color=Color.White.copy(alpha=0.7f))
                     OutlinedButton({ NurseryPlayer.retry() }) { Text("Try now",color=Color.White) }
                 } else if(buffering) CircularProgressIndicator(Modifier.align(Alignment.Center),color=Color.White)
-                if(details) LiveDetails(camera.statsUrl,Modifier.align(Alignment.BottomCenter))
+                if(details) LiveDetails(camera.statsUrl,feed,Modifier.align(Alignment.BottomCenter))
             }
             Row(Modifier.align(Alignment.TopCenter).fillMaxWidth().background(Brush.verticalGradient(listOf(Color.Black.copy(alpha=0.6f),Color.Transparent)))
                     .statusBarsPadding().padding(12.dp),verticalAlignment=Alignment.CenterVertically) {
@@ -153,6 +179,7 @@ fun NurseryLiveDialog(onClose: () -> Unit) {
                     if(camera.configured && local) LiveDelay()
                 }
                 if(camera.configured) {
+                    if(view!=null || zoom) TextButton({ zoom=!zoom; camera.zoom=zoom }) { Text(if(zoom) "Room" else "Zoom",style=body(14,700),color=Color.White) }
                     TextButton({ hd=!hd; camera.hd=hd }) { Text(if(hd) "HD" else "SD",style=body(14,700),color=Color.White) }
                     IconButton({ muted=!muted; NurseryPlayer.muted=muted }) { Icon(if(muted) Lucide.volumeOff else Lucide.volume,if(muted) "Unmute" else "Mute",tint=Color.White) }
                 }
@@ -185,24 +212,36 @@ private fun LiveDelay() {
 }
 
 /** Sound bars and the analyzer's KPIs over the bottom of the picture; tap the picture to hide them. */
+/** The analyzer's latest report, polled every 5 s while the live view is on screen (not while only the sound plays). */
+private class StatsFeed {
+    var stats by mutableStateOf<NurseryStats?>(null)
+    var fetchedAt by mutableLongStateOf(0L)
+    var unreachable by mutableStateOf(false)
+}
+
 @Composable
-private fun LiveDetails(statsUrl: String,modifier: Modifier) {
-    var stats by remember { mutableStateOf<NurseryStats?>(null) }
-    var fetchedAt by remember { mutableLongStateOf(0L) }
-    var unreachable by remember { mutableStateOf(false) }
-    var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
+private fun rememberStatsFeed(statsUrl: String): StatsFeed {
+    val feed=remember { StatsFeed() }
     val lifecycle=LocalLifecycleOwner.current.lifecycle
     if(statsUrl.isNotBlank()) LaunchedEffect(statsUrl) {
-        // Only while it's on screen: the background sound doesn't need numbers.
         lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
             while(true) {
                 val got=NurseryStats.fetch(statsUrl)
-                if(got!=null) { stats=got; fetchedAt=System.currentTimeMillis() }
-                unreachable=got==null
+                if(got!=null) { feed.stats=got; feed.fetchedAt=System.currentTimeMillis() }
+                feed.unreachable=got==null
                 delay(5_000)
             }
         }
     }
+    return feed
+}
+
+@Composable
+private fun LiveDetails(statsUrl: String,feed: StatsFeed,modifier: Modifier) {
+    val stats=feed.stats
+    val fetchedAt=feed.fetchedAt
+    val unreachable=feed.unreachable
+    var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
     LaunchedEffect(Unit) { while(true) { now=System.currentTimeMillis(); delay(1_000) } }
     val since=if(fetchedAt==0L) 0L else (now-fetchedAt)/1000
     Column(modifier.fillMaxWidth().background(Brush.verticalGradient(listOf(Color.Transparent,Color.Black.copy(alpha=0.75f))))
@@ -234,6 +273,8 @@ private fun LiveDetails(statsUrl: String,modifier: Modifier) {
                 Kpi("Wakes","${s.wakes}")
                 Kpi("Cries","${s.cries}")
             }
+            s.position?.let { pos -> Text(pos.summary(now),style=body(12,600),
+                color=if(pos.faceCovered=="yes" || pos.position=="stomach") Color(0xFFFFD180) else Color.White.copy(alpha=0.8f)) }
             Text(if(s.video!="ok") "Camera picture ${if(s.video=="dark") "too dark to judge" else "not reaching the analyzer"} · report ${since}s old"
                  else "Report ${(s.reportAge ?: 0)+since}s behind the camera · updates every 5 s",
                 style=body(11),color=Color.White.copy(alpha=0.6f))

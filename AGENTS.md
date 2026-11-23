@@ -807,6 +807,12 @@ stays on the phone.
   `res/xml/network_security_config.xml` allows cleartext for that one LAN host
   only. These numbers are the camera's guesses for watching live; they are
   never written as BabySteps events.
+  **Zoom** (`NurseryStats.zoom`) scales and turns the picture so he fills the
+  screen head-up, from `/live`'s `view` (the detector's box plus the turn the
+  position check found); the player is a TextureView (`res/layout/nursery_player.xml`)
+  so it can be transformed. The analyzer's experimental vision-model position
+  check shows as an "AI check (test)" line; it is log-only on the server and
+  must never read as an alert or an all-clear.
 - **Camera sensors may claim sight (2026-11-22).** A nursery camera (the
   HomeLab analyzer, enrolled as a `nursery` native device) sends two more
   kinds through the internal backend's `nursery-delivery` only: `motion`

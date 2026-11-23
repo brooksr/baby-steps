@@ -30,7 +30,29 @@ data class NurseryStats(
     val longestSleep: Long,
     val wakes: Int,
     val cries: Int,
+    /** Where the analyzer last found him, for zooming; null when he's not in bed. */
+    val view: View?=null,
+    /** The experimental position check's last answer (log-only on the server; shown as a test here). */
+    val position: Position?=null,
 ) {
+    /** [box] is left, top, right, bottom as fractions of the frame; [turn] the clockwise degrees that put his head at the top. */
+    data class View(val box: List<Float>,val turn: Int)
+
+    data class Position(val at: java.time.Instant?,val babyPresent: Boolean,val position: String,val faceVisible: Boolean,val faceCovered: String,val headAt: String) {
+        fun summary(nowMs: Long): String {
+            val ago=at?.let { duration((nowMs-it.toEpochMilli())/1000) }
+            val where=when(position) { "back" -> "on back"; "stomach" -> "on stomach?"; "side" -> "on side"; else -> "position unclear" }
+            val face=when { faceCovered=="yes" -> "face covered?"; faceVisible -> "face visible"; else -> "face not seen" }
+            return if(!babyPresent) "AI check (test): no baby seen${ago?.let { " · $it ago" } ?: ""}"
+                   else "AI check (test): $where · $face${ago?.let { " · $it ago" } ?: ""}"
+        }
+    }
+
+    /** A picture transform: scale about the centre, then [rotation] degrees clockwise, then move by [x], [y] pixels. */
+    data class Zoom(val scale: Float,val x: Float,val y: Float,val rotation: Float) {
+        companion object { val NONE=Zoom(1f,0f,0f,0f) }
+    }
+
     /** The headline, e.g. "Asleep", "Crying", "Settling", "Not in bed". */
     val headline get() = when {
         crying -> "Crying"
@@ -61,7 +83,35 @@ data class NurseryStats(
             longestSleep = o.optLong("longest_sleep"),
             wakes = o.optInt("wakes"),
             cries = o.optInt("cries"),
+            view = o.optJSONObject("view")?.let { v -> v.optJSONArray("box")?.takeIf { it.length()==4 }?.let { b ->
+                View(List(4) { b.getDouble(it).toFloat() }, v.optInt("turn")) } },
+            position = o.optJSONObject("position")?.let { p -> Position(
+                at = runCatching { java.time.OffsetDateTime.parse(p.getString("at")).toInstant() }.getOrNull(),
+                babyPresent = p.optBoolean("baby_present", true), position = p.optString("position", "unclear"),
+                faceVisible = p.optBoolean("face_visible"), faceCovered = p.optString("face_covered", "unclear"),
+                headAt = p.optString("head_at", "unclear")) }?.takeIf { o.getJSONObject("position").has("position") },
         )
+
+        /**
+         * The transform that fills a [width]×[height] screen with [view]'s box (plus a margin), head up, when the
+         * video (aspect [videoAspect]) is shown fitted and centred. Scale and turn are about the screen's centre,
+         * so the box's centre is moved there: move = -(turn · scale · (boxCentre - screenCentre)).
+         */
+        fun zoom(width: Float, height: Float, videoAspect: Float, view: View, margin: Float = 1.4f): Zoom {
+            val (vw, vh) = if (width / height > videoAspect) height * videoAspect to height else width to width / videoAspect
+            val left = (width - vw) / 2; val top = (height - vh) / 2
+            val (l, t, r, b) = view.box
+            val dx = left + (l + r) / 2 * vw - width / 2
+            val dy = top + (t + b) / 2 * vh - height / 2
+            val quarter = (view.turn / 90) % 2 != 0
+            val bw = (r - l) * vw * margin; val bh = (b - t) * vh * margin
+            val scale = minOf(width / (if (quarter) bh else bw), height / (if (quarter) bw else bh)).coerceIn(1f, 5f)
+            val a = Math.toRadians(view.turn.toDouble())
+            val sx = dx * scale; val sy = dy * scale
+            val x = -(sx * Math.cos(a) - sy * Math.sin(a)).toFloat()
+            val y = -(sx * Math.sin(a) + sy * Math.cos(a)).toFloat()
+            return Zoom(scale, x, y, view.turn.toFloat())
+        }
 
         private fun JSONObject.long(name: String): Long? = if (isNull(name)) null else optLong(name)
 
