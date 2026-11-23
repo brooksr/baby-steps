@@ -43,6 +43,8 @@ import kotlin.math.sqrt
 @OptIn(UnstableApi::class)
 object NurseryPlayer {
     val meter = LevelMeter()
+    /** Turns down the white-noise machine (see [Denoiser]); switched from the live view. */
+    val noiseFilter = NoiseFilter()
     /** The stream failed; it retries by itself every few seconds while the live view is on. */
     val failed = MutableStateFlow(false)
     /** Bumped on every stop, so an open live view can close when the notification's Stop is used. */
@@ -64,7 +66,8 @@ object NurseryPlayer {
         failed.value = false
         val renderers = object : DefaultRenderersFactory(app) {
             override fun buildAudioSink(context: Context, enableFloatOutput: Boolean, enableAudioTrackPlaybackParams: Boolean): AudioSink =
-                DefaultAudioSink.Builder(context).setAudioProcessors(arrayOf<AudioProcessor>(meter)).build()
+                // The meter reads the stream as it arrives; the noise filter is what you hear.
+                DefaultAudioSink.Builder(context).setAudioProcessors(arrayOf<AudioProcessor>(meter,noiseFilter)).build()
         }
         val p = ExoPlayer.Builder(app, renderers)
             // A monitor wants to be close to live, not smooth: keep the buffer short.
@@ -158,6 +161,49 @@ class LevelMeter : BaseAudioProcessor() {
         /** RMS (0..1) to bar height: -60 dBFS and below is empty, -10 dBFS and above full. */
         fun level(rms: Double): Float = if (rms <= 0) 0f else ((20 * log10(rms) + 60) / 50).toFloat().coerceIn(0f, 1f)
     }
+}
+
+/**
+ * [Denoiser] per channel, as a Media3 audio processor. Off, it passes the sound
+ * through untouched; switching re-learns the room from scratch.
+ */
+@OptIn(UnstableApi::class)
+class NoiseFilter : BaseAudioProcessor() {
+    @Volatile var enabled = true
+        set(value) { if (field != value) { field = value; restart = true } }
+    @Volatile private var restart = false
+    private var channels = 1
+    private var filters = emptyArray<Denoiser>()
+
+    override fun onConfigure(inputAudioFormat: AudioProcessor.AudioFormat): AudioProcessor.AudioFormat {
+        if (inputAudioFormat.encoding != C.ENCODING_PCM_16BIT) throw AudioProcessor.UnhandledAudioFormatException(inputAudioFormat)
+        channels = inputAudioFormat.channelCount
+        filters = Array(channels) { Denoiser() }
+        return inputAudioFormat
+    }
+
+    override fun queueInput(inputBuffer: ByteBuffer) {
+        if (restart) { restart = false; filters.forEach { it.reset() } }
+        if (!enabled) {
+            val out = replaceOutputBuffer(inputBuffer.remaining())
+            out.put(inputBuffer).flip()
+            return
+        }
+        // Each channel's filter emits the same number of samples at the same time, so frames stay interleaved.
+        val frames = inputBuffer.remaining() / (2 * channels)
+        val out = replaceOutputBuffer(frames * 2 * channels + Denoiser.HOP * 2 * channels)
+        val samples = ShortArray(channels)
+        repeat(frames) {
+            for (c in 0 until channels) samples[c] = inputBuffer.short
+            var ready = false
+            for (c in 0 until channels) ready = filters[c].push(samples[c])
+            if (ready) for (k in 0 until Denoiser.HOP) for (c in 0 until channels) out.putShort(filters[c].ready(k))
+        }
+        inputBuffer.position(inputBuffer.limit())
+        out.flip()
+    }
+
+    override fun onFlush() { filters.forEach { it.reset() } }
 }
 
 /** Keeps the nursery sound playing in the background; its notification returns to the live view or stops it. */

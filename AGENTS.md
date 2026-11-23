@@ -798,7 +798,12 @@ stays on the phone.
   `mediaPlayback` foreground service (`NurseryListenService`) keeps the sound
   playing with the screen off or the app in the background, and reopening reuses
   the player, so the picture is back at once; while open the view shows over the
-  lock screen. Closing the view (or the notification's Stop) ends it. Over the
+  lock screen. Closing the view (or the notification's Stop) ends it. The sound
+  goes through `NoiseFilter` (`nursery/Denoiser.kt`, spectral subtraction): it
+  learns the white-noise machine's steady floor per frequency band and turns it
+  down by up to 20 dB, so cries and fussing stand out; the header's **Filter**
+  switches it (on by default, per phone) and the sound bars read the unfiltered
+  stream. Over the
   picture: sound bars (`LevelMeter`, a Media3 audio processor, before volume),
   an estimate of how far behind live it is (buffer + camera), and KPIs from the
   home server's analyzer (HomeLab `cameras/analyzer`, read-only `GET /live` on

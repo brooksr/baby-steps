@@ -89,6 +89,11 @@ class NurseryCamera(context: Context) {
         get()=prefs.getBoolean("zoom",false)
         set(value) { prefs.edit().putBoolean("zoom",value).apply() }
 
+    /** Turn down the steady white-noise machine in the live sound ([com.babysteps.nurserysensor.nursery.Denoiser]). */
+    var noiseFilter: Boolean
+        get()=prefs.getBoolean("noise-filter",true)
+        set(value) { prefs.edit().putBoolean("noise-filter",value).apply() }
+
     /** Quarter turns added to the analyzer's head-up guess (the Turn button), kept when he's laid the other way. */
     var turnOffset: Int
         get()=prefs.getInt("turn-offset",0)
@@ -116,6 +121,7 @@ fun NurseryLiveDialog(onClose: () -> Unit) {
     val camera=remember { NurseryCamera(context) }
     var hd by remember { mutableStateOf(camera.hd) }
     var muted by remember { mutableStateOf(NurseryPlayer.muted) }
+    var filtered by remember { mutableStateOf(camera.noiseFilter.also { NurseryPlayer.noiseFilter.enabled=it }) }
     val failed by NurseryPlayer.failed.collectAsState()
     var buffering by remember { mutableStateOf(true) }
     var details by remember { mutableStateOf(true) }
@@ -198,6 +204,10 @@ fun NurseryLiveDialog(onClose: () -> Unit) {
                     // The head-up turn is a guess; a tap turns it a quarter and is remembered.
                     if(zoom && view!=null) IconButton({ turnOffset=(turnOffset+90)%360; camera.turnOffset=turnOffset }) { Icon(Lucide.rotateCw,"Turn the picture",tint=Color.White) }
                     TextButton({ hd=!hd; camera.hd=hd }) { Text(if(hd) "HD" else "SD",style=body(14,700),color=Color.White) }
+                    // Turns down the white-noise machine; dimmed when off.
+                    TextButton({ filtered=!filtered; camera.noiseFilter=filtered; NurseryPlayer.noiseFilter.enabled=filtered }) {
+                        Text("Filter",style=body(14,700),color=Color.White.copy(alpha=if(filtered) 1f else 0.5f))
+                    }
                     IconButton({ muted=!muted; NurseryPlayer.muted=muted }) { Icon(if(muted) Lucide.volumeOff else Lucide.volume,if(muted) "Unmute" else "Mute",tint=Color.White) }
                 }
                 TextButton(close) { Text("Close",style=body(14,700),color=Color.White) }
