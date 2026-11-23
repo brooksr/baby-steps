@@ -140,7 +140,7 @@ class LevelMeter : BaseAudioProcessor() {
             out.putShort(s)
             sum += s.toDouble() * s
             if (++count >= chunk) {
-                add(level(sqrt(sum / count) / 32768.0))
+                add(background.level(sqrt(sum / count) / 32768.0))
                 sum = 0.0; count = 0
             }
         }
@@ -152,14 +152,44 @@ class LevelMeter : BaseAudioProcessor() {
     /** The last [SIZE] readings, oldest first, each 0 (silence) to 1 (loud). */
     @Synchronized fun recent(): FloatArray = FloatArray(SIZE) { history[(next + it) % SIZE] }
 
-    @Synchronized fun clear() { history.fill(0f); sum = 0.0; count = 0 }
+    private val background = Background()
+
+    @Synchronized fun clear() { history.fill(0f); sum = 0.0; count = 0; background.reset() }
 
     override fun onFlush() { sum = 0.0; count = 0 }
 
     companion object {
         const val SIZE = 40
-        /** RMS (0..1) to bar height: -60 dBFS and below is empty, -10 dBFS and above full. */
-        fun level(rms: Double): Float = if (rms <= 0) 0f else ((20 * log10(rms) + 60) / 50).toFloat().coerceIn(0f, 1f)
+    }
+}
+
+/**
+ * Bar height from loudness above the room's steady background (the white-noise
+ * machine), so the bars sit flat on the background alone and move only for a
+ * sound over it: empty within [MARGIN] dB of the background, full [RANGE] dB past that.
+ * The background follows a quieter room quickly and a louder one only slowly, so a
+ * minute of crying isn't learned as the new normal.
+ */
+class Background {
+    private var floorDb = Double.NaN
+
+    fun level(rms: Double): Float {
+        val db = if (rms <= 0) -120.0 else 20 * log10(rms)
+        floorDb = when {
+            floorDb.isNaN() -> db
+            db < floorDb + MARGIN -> floorDb + 0.05 * (db - floorDb)     // part of the background: settle onto it
+            else -> floorDb + RISE                                      // louder: only creep up
+        }
+        return ((db - floorDb - MARGIN) / RANGE).toFloat().coerceIn(0f, 1f)
+    }
+
+    fun reset() { floorDb = Double.NaN }
+
+    companion object {
+        const val MARGIN = 6.0
+        const val RANGE = 30.0
+        /** dB per reading (20 a second): about 3 dB a minute. */
+        const val RISE = 0.0025
     }
 }
 
