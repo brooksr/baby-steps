@@ -58,12 +58,32 @@ object NurseryPlayer {
 
     val playing get() = player != null
 
+    /**
+     * An RTSP stream can stall in buffering without ever raising an error (seen 2026-11-23: the
+     * sound kept coming, the picture never came back), and errors are the only thing that
+     * reconnects. Buffering for [STUCK_MS] reconnects it too.
+     */
+    private var stuckSince = 0L
+    private const val WATCHDOG_MS = 2_000L
+    private const val STUCK_MS = 10_000L
+    private val watchdog: Runnable = object : Runnable {
+        override fun run() {
+            val p = player ?: return
+            if (stuckSince != 0L && System.currentTimeMillis() - stuckSince > STUCK_MS) {
+                stuckSince = 0L
+                p.stop(); p.prepare()
+            }
+            main.postDelayed(this, WATCHDOG_MS)
+        }
+    }
+
     /** The player for [url], reusing the running one when it's the same stream. */
     fun play(context: Context, url: String): ExoPlayer {
         val app = context.applicationContext
         player?.let { if (source == url) return it; it.release() }
         meter.clear()
         failed.value = false
+        stuckSince = 0L
         val renderers = object : DefaultRenderersFactory(app) {
             override fun buildAudioSink(context: Context, enableFloatOutput: Boolean, enableAudioTrackPlaybackParams: Boolean): AudioSink =
                 // The meter reads the stream as it arrives; the noise filter is what you hear.
@@ -71,7 +91,11 @@ object NurseryPlayer {
         }
         val p = ExoPlayer.Builder(app, renderers)
             // A monitor wants to be close to live, not smooth: keep the buffer short.
-            .setLoadControl(DefaultLoadControl.Builder().setBufferDurationsMs(1_000, 3_000, 300, 600).build())
+            // And small in bytes: the default lets a video track hold ~130 MB on the 256 MB heap, enough to run the
+            // app out of memory if the picture stalls while the stream keeps arriving (OOM 2026-11-23). Three
+            // seconds of the camera's HD stream is well under 1 MB.
+            .setLoadControl(DefaultLoadControl.Builder().setBufferDurationsMs(1_000, 3_000, 300, 600)
+                .setTargetBufferBytes(8 * 1024 * 1024).setPrioritizeTimeOverSizeThresholds(false).build())
             // Wi-Fi and CPU stay awake while it plays with the screen off.
             .setWakeMode(C.WAKE_MODE_NETWORK)
             // Not paused or ducked by other sounds: it's a monitor.
@@ -84,8 +108,13 @@ object NurseryPlayer {
                 failed.value = true
                 main.postDelayed({ if (player === p) p.prepare() }, 5_000)
             }
-            override fun onPlaybackStateChanged(state: Int) { if (state == Player.STATE_READY) failed.value = false }
+            override fun onPlaybackStateChanged(state: Int) {
+                if (state == Player.STATE_READY) failed.value = false
+                stuckSince = if (state == Player.STATE_BUFFERING) System.currentTimeMillis() else 0L
+            }
         })
+        main.removeCallbacks(watchdog)
+        main.postDelayed(watchdog, WATCHDOG_MS)
         p.volume = if (muted) 0f else 1f
         p.playWhenReady = true
         p.prepare()
