@@ -265,21 +265,32 @@ fun <T> Select(label: String,options: List<Pair<T,String>>,selected: T,modifier:
     }
 }
 
-/** A local date and time, picked in two steps; `clearable` lets an optional time go back to empty. */
+/**
+ * A local date and time; `clearable` lets an optional time go back to empty. The date and the time
+ * are separate taps: changing the time goes straight to the clock on the date already set (today
+ * when empty), and changing the date keeps the time.
+ */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun DateTimeInput(label: String,value: Instant?,onChange: (Instant?) -> Unit,modifier: Modifier=Modifier,hint: String?=null,clearable: Boolean=false,dateOnly: Boolean=false) {
     val p=LocalPalette.current
     var pickingDate by remember { mutableStateOf(false) }
-    var pendingDate by remember { mutableStateOf<LocalDate?>(null) }
+    var pickingTime by remember { mutableStateOf(false) }
     val local=value?.atZone(Dates.zone)
     Column(modifier,verticalArrangement=Arrangement.spacedBy(4.dp)) {
         FieldLabel(label,hint)
-        Row(Modifier.fillMaxWidth().clip(Radius).background(p.panel).border(1.dp,p.lineStrong,Radius).clickable { pickingDate=true }
-            .padding(horizontal=14.dp,vertical=13.dp),verticalAlignment=Alignment.CenterVertically) {
-            Text(value?.let { if(dateOnly) Dates.fullDate(it) else "${Dates.fullDate(it)} · ${Dates.clock(it)}" } ?: "Not set",Modifier.weight(1f),style=body(15),color=if(value==null) p.muted else p.ink)
-            if(clearable && value!=null) Icon(Lucide.x,"Clear",tint=p.muted,modifier=Modifier.size(18.dp).clickable { onChange(null) })
-            else Icon(Lucide.calendar,null,tint=p.muted,modifier=Modifier.size(18.dp))
+        Row(Modifier.fillMaxWidth().clip(Radius).background(p.panel).border(1.dp,p.lineStrong,Radius),verticalAlignment=Alignment.CenterVertically) {
+            val text=@Composable { t: String,m: Modifier -> Text(t,m.padding(horizontal=14.dp,vertical=13.dp),style=body(15),color=if(value==null) p.muted else p.ink) }
+            if(value==null) text("Not set",Modifier.weight(1f).clickable { if(dateOnly) pickingDate=true else pickingTime=true })
+            else {
+                text(Dates.fullDate(value),Modifier.weight(1f).clickable { pickingDate=true })
+                if(!dateOnly) {
+                    Box(Modifier.width(1.dp).height(24.dp).background(p.line))
+                    text(Dates.clock(value),Modifier.clickable { pickingTime=true })
+                }
+            }
+            if(clearable && value!=null) Icon(Lucide.x,"Clear",tint=p.muted,modifier=Modifier.padding(end=14.dp).size(18.dp).clickable { onChange(null) })
+            else Icon(Lucide.calendar,"Pick a date",tint=p.muted,modifier=Modifier.padding(end=14.dp).size(18.dp).clickable { pickingDate=true })
         }
     }
     if(pickingDate) {
@@ -287,14 +298,16 @@ fun DateTimeInput(label: String,value: Instant?,onChange: (Instant?) -> Unit,mod
         DatePickerDialog(onDismissRequest={ pickingDate=false },confirmButton={ TextButton({
             val picked=state.selectedDateMillis?.let { Instant.ofEpochMilli(it).atZone(ZoneOffset.UTC).toLocalDate() }
             pickingDate=false
-            if(picked!=null) { if(dateOnly) onChange(picked.atTime(12,0).atZone(Dates.zone).toInstant()) else pendingDate=picked }
+            if(picked!=null) onChange(picked.atTime(if(dateOnly) LocalTime.NOON else local?.toLocalTime() ?: LocalTime.now()).atZone(Dates.zone).toInstant())
         }) { Text("OK") } },dismissButton={ TextButton({ pickingDate=false }) { Text("Cancel") } }) { DatePicker(state) }
     }
-    pendingDate?.let { date ->
+    if(pickingTime) {
         val time=local?.toLocalTime() ?: LocalTime.now()
         val state=rememberTimePickerState(time.hour,time.minute,is24Hour=!Dates.clock(Instant.parse("2000-01-01T15:00:00Z")).contains("M",ignoreCase=true))
-        AlertDialog(onDismissRequest={ pendingDate=null },confirmButton={ TextButton({ pendingDate=null; onChange(date.atTime(state.hour,state.minute).atZone(Dates.zone).toInstant()) }) { Text("OK") } },
-            dismissButton={ TextButton({ pendingDate=null }) { Text("Cancel") } },text={ TimePicker(state) })
+        AlertDialog(onDismissRequest={ pickingTime=false },confirmButton={ TextButton({
+            pickingTime=false
+            onChange((local?.toLocalDate() ?: LocalDate.now()).atTime(state.hour,state.minute).atZone(Dates.zone).toInstant())
+        }) { Text("OK") } },dismissButton={ TextButton({ pickingTime=false }) { Text("Cancel") } },text={ TimePicker(state) })
     }
 }
 

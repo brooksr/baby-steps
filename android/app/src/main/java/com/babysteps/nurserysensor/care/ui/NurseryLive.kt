@@ -18,7 +18,11 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.foundation.shape.RoundedCornerShape
+import android.content.res.Configuration
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.onSizeChanged
@@ -191,7 +195,11 @@ fun NurseryLiveDialog(onClose: () -> Unit) {
                     Text("Trying again…",style=body(13),color=Color.White.copy(alpha=0.7f))
                     OutlinedButton({ NurseryPlayer.retry() }) { Text("Try now",color=Color.White) }
                 } else if(buffering) CircularProgressIndicator(Modifier.align(Alignment.Center),color=Color.White)
-                if(details) LiveDetails(camera.statsUrl,feed,Modifier.align(Alignment.BottomCenter))
+                // Landscape: a card in the corner, so the stats don't cover most of a short, wide picture.
+                val wide=LocalConfiguration.current.orientation==Configuration.ORIENTATION_LANDSCAPE
+                if(details) LiveDetails(camera.statsUrl,feed,if(wide) Modifier.align(Alignment.BottomEnd).navigationBarsPadding().padding(12.dp).width(400.dp)
+                    .clip(RoundedCornerShape(16.dp)).background(Color.Black.copy(alpha=0.6f)) else Modifier.align(Alignment.BottomCenter).fillMaxWidth()
+                    .background(Brush.verticalGradient(listOf(Color.Transparent,Color.Black.copy(alpha=0.75f)))).navigationBarsPadding(),compact=wide)
             }
             Row(Modifier.align(Alignment.TopCenter).fillMaxWidth().background(Brush.verticalGradient(listOf(Color.Black.copy(alpha=0.6f),Color.Transparent)))
                     .statusBarsPadding().padding(12.dp),verticalAlignment=Alignment.CenterVertically) {
@@ -262,16 +270,15 @@ private fun rememberStatsFeed(statsUrl: String): StatsFeed {
 }
 
 @Composable
-private fun LiveDetails(statsUrl: String,feed: StatsFeed,modifier: Modifier) {
+private fun LiveDetails(statsUrl: String,feed: StatsFeed,modifier: Modifier,compact: Boolean=false) {
     val stats=feed.stats
     val fetchedAt=feed.fetchedAt
     val unreachable=feed.unreachable
     var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
     LaunchedEffect(Unit) { while(true) { now=System.currentTimeMillis(); delay(1_000) } }
     val since=if(fetchedAt==0L) 0L else (now-fetchedAt)/1000
-    Column(modifier.fillMaxWidth().background(Brush.verticalGradient(listOf(Color.Transparent,Color.Black.copy(alpha=0.75f))))
-            .navigationBarsPadding().padding(horizontal=16.dp).padding(top=28.dp,bottom=12.dp),verticalArrangement=Arrangement.spacedBy(10.dp)) {
-        SoundBars(Modifier.fillMaxWidth().height(36.dp))
+    Column(modifier.padding(horizontal=16.dp).padding(top=if(compact) 12.dp else 28.dp,bottom=12.dp),verticalArrangement=Arrangement.spacedBy(if(compact) 6.dp else 10.dp)) {
+        SoundBars(Modifier.fillMaxWidth().height(if(compact) 24.dp else 36.dp))
         val s=stats
         if(statsUrl.isBlank()) Text("Add the home server's address in Settings → Nursery camera to see sleep stats here.",style=body(12),color=Color.White.copy(alpha=0.7f))
         else if(s==null) Text(if(unreachable) "Sleep stats unavailable (home Wi-Fi only)." else "Loading sleep stats…",style=body(12),color=Color.White.copy(alpha=0.7f))
@@ -300,7 +307,7 @@ private fun LiveDetails(statsUrl: String,feed: StatsFeed,modifier: Modifier) {
             }
             s.position?.let { pos -> Text(pos.summary(now),style=body(12,600),
                 color=if(pos.faceCovered=="yes" || pos.position=="stomach") Color(0xFFFFD180) else Color.White.copy(alpha=0.8f)) }
-            Text(if(s.video!="ok") "Camera picture ${if(s.video=="dark") "too dark to judge" else "not reaching the analyzer"} · report ${since}s old"
+            if(!compact || s.video!="ok") Text(if(s.video!="ok") "Camera picture ${if(s.video=="dark") "too dark to judge" else "not reaching the analyzer"} · report ${since}s old"
                  else "Report ${(s.reportAge ?: 0)+since}s behind the camera · updates every 5 s",
                 style=body(11),color=Color.White.copy(alpha=0.6f))
         }
