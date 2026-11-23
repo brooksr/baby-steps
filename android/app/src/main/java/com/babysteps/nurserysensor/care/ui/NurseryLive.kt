@@ -89,6 +89,11 @@ class NurseryCamera(context: Context) {
         get()=prefs.getBoolean("zoom",false)
         set(value) { prefs.edit().putBoolean("zoom",value).apply() }
 
+    /** Quarter turns added to the analyzer's head-up guess (the Turn button), kept when he's laid the other way. */
+    var turnOffset: Int
+        get()=prefs.getInt("turn-offset",0)
+        set(value) { prefs.edit().putInt("turn-offset",value).apply() }
+
     /** Show the Nursery tab (this phone as the nursery sound sensor). Off by default since the camera replaced it; a phone already monitoring keeps it. */
     var sensorTab: Boolean
         get()=prefs.getBoolean("sensor-tab",false)
@@ -116,7 +121,8 @@ fun NurseryLiveDialog(onClose: () -> Unit) {
     var details by remember { mutableStateOf(true) }
     var zoom by remember { mutableStateOf(camera.zoom) }
     val feed=rememberStatsFeed(camera.statsUrl)
-    val view=feed.stats?.view
+    var turnOffset by remember { mutableIntStateOf(camera.turnOffset) }
+    val view=feed.stats?.view?.let { it.copy(turn=(it.turn+turnOffset)%360) }
     // Android 17 keeps apps off the home network until the person allows it.
     val needsPermission=Build.VERSION.SDK_INT>=37
     fun allowed()=!needsPermission || context.checkSelfPermission(LOCAL_NETWORK)==PackageManager.PERMISSION_GRANTED
@@ -161,7 +167,11 @@ fun NurseryLiveDialog(onClose: () -> Unit) {
                 val scale by animateFloatAsState(target.scale,tween(600),label="zoom")
                 val moveX by animateFloatAsState(target.x,tween(600),label="zoomX")
                 val moveY by animateFloatAsState(target.y,tween(600),label="zoomY")
-                val turn by animateFloatAsState(target.rotation,tween(600),label="turn")
+                // Turn the short way round (270° -> 0° is a quarter turn, not three).
+                val lastTurn=remember { floatArrayOf(0f) }
+                val aim=lastTurn[0]+(((target.rotation-lastTurn[0])%360f+540f)%360f-180f)
+                lastTurn[0]=aim
+                val turn by animateFloatAsState(aim,tween(600),label="turn")
                 AndroidView({ (LayoutInflater.from(it).inflate(R.layout.nursery_player,null) as PlayerView).apply {
                     useController=false
                     resizeMode=AspectRatioFrameLayout.RESIZE_MODE_FIT
@@ -185,6 +195,8 @@ fun NurseryLiveDialog(onClose: () -> Unit) {
                 }
                 if(camera.configured) {
                     if(view!=null || zoom) TextButton({ zoom=!zoom; camera.zoom=zoom }) { Text(if(zoom) "Room" else "Zoom",style=body(14,700),color=Color.White) }
+                    // The head-up turn is a guess; a tap turns it a quarter and is remembered.
+                    if(zoom && view!=null) IconButton({ turnOffset=(turnOffset+90)%360; camera.turnOffset=turnOffset }) { Icon(Lucide.rotateCw,"Turn the picture",tint=Color.White) }
                     TextButton({ hd=!hd; camera.hd=hd }) { Text(if(hd) "HD" else "SD",style=body(14,700),color=Color.White) }
                     IconButton({ muted=!muted; NurseryPlayer.muted=muted }) { Icon(if(muted) Lucide.volumeOff else Lucide.volume,if(muted) "Unmute" else "Mute",tint=Color.White) }
                 }

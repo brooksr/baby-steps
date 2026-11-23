@@ -69,6 +69,7 @@ object Lucide {
     val archive=icon("archive","M3 3h18a1 1 0 0 1 1 1v3a1 1 0 0 1 -1 1h-18a1 1 0 0 1 -1 -1v-3a1 1 0 0 1 1 -1z","M4 8v11a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8","M10 12h4")
     val archiveRestore=icon("archiveRestore","M3 3h18a1 1 0 0 1 1 1v3a1 1 0 0 1 -1 1h-18a1 1 0 0 1 -1 -1v-3a1 1 0 0 1 1 -1z","M4 8v11a2 2 0 0 0 2 2h2","M20 8v11a2 2 0 0 1-2 2h-2","m9 15 3-3 3 3","M12 12v9")
     val rotateCcw=icon("rotateCcw","M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8","M3 3v5h5")
+    val rotateCw=icon("rotateCw","M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8","M21 3v5h-5")
     val download=icon("download","M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4","M7 10L12 15L17 10","M12 15L12 3")
     val upload=icon("upload","M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4","M17 8L12 3L7 8","M12 3L12 15")
     val bookOpen=icon("bookOpen","M12 7v14","M3 18a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h5a4 4 0 0 1 4 4 4 4 0 0 1 4-4h5a1 1 0 0 1 1 1v13a1 1 0 0 1-1 1h-6a3 3 0 0 0-3 3 3 3 0 0 0-3-3z")
