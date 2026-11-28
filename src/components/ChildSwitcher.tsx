@@ -1,4 +1,4 @@
-import { getActiveProfiles, getFirstName } from '../domain/family';
+import { getFirstName, getTrackedProfiles } from '../domain/family';
 import type { BabyProfile } from '../domain/types';
 
 interface ChildSwitcherProps {
@@ -18,7 +18,7 @@ interface ChildSwitcherProps {
 export function ChildSwitcher({ activeId, profiles, onSelect }: ChildSwitcherProps) {
   // Archived profiles are set aside, not gone: they keep their entries and stay
   // in Settings, but the switcher is for whoever is being tracked now.
-  const showing = getActiveProfiles(profiles);
+  const showing = getTrackedProfiles(profiles);
 
   if (showing.length < 2) {
     return null;

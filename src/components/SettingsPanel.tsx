@@ -1,6 +1,6 @@
 import { Archive, ArchiveRestore, BookOpen, Baby, ExternalLink, HeartHandshake, LogOut, Moon, Plus, Send, Sun, UserRound } from 'lucide-react';
 import { FormEvent, useEffect, useMemo, useState } from 'react';
-import { getActiveProfiles, getArchivedProfiles, getCaregiverAccounts, getCaregivers, getFirstName, isCaregiverAccount, isParent, normalizeEmail, type NewProfileInput } from '../domain/family';
+import { getActiveProfiles, getArchivedProfiles, getCaregiverAccounts, getCaregivers, getFirstName, isCaregiverAccount, isParent, isTracked, normalizeEmail, type NewProfileInput } from '../domain/family';
 import { DEFAULT_MORNING_SHIFT, DEFAULT_NAP_WINDOW, DEFAULT_NIGHT_SHIFT, DEFAULT_SLEEP_WINDOW, formatShiftTime } from '../domain/nightShift';
 import type { ShiftPlan, ShiftResult } from '../domain/nightShift';
 import { getDueDateStatus, getTimezoneOptions } from '../domain/dates';
@@ -521,8 +521,9 @@ export function SettingsPanel({
             const confirming = confirmArchiveId === person.id;
             const parent = isParent(person);
             const Icon = parent ? UserRound : Baby;
+            const tracked = isTracked(person);
             const caption = parent
-              ? [parentRoleLabels[person.parentRole ?? 'parent'], person.phone].filter(Boolean).join(' · ')
+              ? [parentRoleLabels[person.parentRole ?? 'parent'], person.phone, tracked ? null : 'own entries hidden'].filter(Boolean).join(' · ')
               : getDueDateStatus(person);
 
             return (
@@ -531,6 +532,7 @@ export function SettingsPanel({
                   type="button"
                   className="child-pick"
                   aria-pressed={showing}
+                  disabled={!tracked}
                   onClick={() => onSelectChild(person.id)}
                 >
                   <Icon aria-hidden="true" />
@@ -540,6 +542,12 @@ export function SettingsPanel({
                   </span>
                 </button>
                 {parent && inviteButton(person)}
+                {/* Hidden parents keep their entries and stay in "Logged by"; Show puts them back in the switcher. */}
+                {parent && (
+                  <button type="button" className="secondary-button" onClick={() => void onSaveProfile({ id:person.id,tracked:!tracked })}>
+                    {tracked ? 'Hide' : 'Show'}
+                  </button>
+                )}
                 {active.length > 1 && (
                   <button
                     type="button"

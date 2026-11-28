@@ -86,6 +86,20 @@ export function getActiveProfiles(profiles: BabyProfile[]): BabyProfile[] {
   return sortProfiles(profiles.filter((profile) => !isArchived(profile) && !isCaregiverAccount(profile)));
 }
 
+/**
+ * Parents are tracked people (their own sleep, mood, cycle…) only when their profile says so: the family stopped
+ * logging their own entries, so a parent without `tracked: true` stays out of the switcher. They are still the
+ * names an entry can be logged under (`getCaregivers`), and everything already logged for them is kept.
+ */
+export function isTracked(profile: Pick<BabyProfile, 'kind' | 'tracked'>): boolean {
+  return !isParent(profile) || profile.tracked === true;
+}
+
+/** Who the switcher shows: the active people, without parents who aren't tracked. */
+export function getTrackedProfiles(profiles: BabyProfile[]): BabyProfile[] {
+  return getActiveProfiles(profiles).filter(isTracked);
+}
+
 /** The caregiver sign-ins still in use, oldest first. */
 export function getCaregiverAccounts(profiles: BabyProfile[]): BabyProfile[] {
   return sortProfiles(profiles.filter((profile) => !isArchived(profile) && isCaregiverAccount(profile)));
@@ -285,6 +299,8 @@ export function createFamilyProfile(input: NewProfileInput, existing: readonly B
     preferredUnits: input.preferredUnits ?? defaults.preferredUnits,
     syncState: 'local',
     timezone: input.timezone ?? getDeviceTimezone(),
+    // A parent added from here on is tracked; only the parents from before the flag stay hidden (`isTracked`).
+    tracked: (input.kind ?? 'child') === 'parent' ? true : undefined,
     updatedAt: timestamp
   };
 }

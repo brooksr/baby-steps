@@ -119,6 +119,8 @@ export interface BabyProfile extends BaseRecord {
    * record that can be brought back is the only kind worth offering.
    */
   archivedAt?: string;
+  /** A parent shows in the switcher with their own entries only when this is true (`isTracked`). */
+  tracked?: boolean;
   birthDate?: string;
   careInfo?: CareInfo;
   /** A child's due date. Never set on a parent — see `kind`. */

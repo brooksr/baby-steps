@@ -714,7 +714,7 @@ structured JSON to the Pi; they never see the sheet. Natural-language parsing
   - **Starting an entry**: a feed (with `method`), pump, sleep or tummy time
     sent with `"started": true` and no amount or length is saved as begun now,
     to be finished in the app — a running sleep, a pump or tummy time of 0. The
-    app's timers are device-local, so the Pi cannot start one. The flag is
+    app's feed, pump and tummy-time timers are device-local, so the Pi cannot start one. (Sleep is different since 2026-11-27: the app's Start timer saves a shared open entry, start and no end, and tapping Sleep while one runs opens it to finish, ending now, so every device and Home Assistant see him asleep.) The flag is
     explicit on purpose: without it a missing value is still an error, since
     the likelier cause is voice glue that dropped it. A sleep given as `durationMinutes` **ends** at `timestamp` (or now)
     — it is said on waking — unless `startedAt` is given; `startedAt` alone is a

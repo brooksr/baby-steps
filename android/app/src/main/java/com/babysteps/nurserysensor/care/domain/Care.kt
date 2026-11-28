@@ -19,6 +19,8 @@ object Family {
     fun sort(profiles: List<Profile>)=profiles.sortedWith(compareBy<Profile>({ order(it) },{ it.createdAt },{ it.name }))
     /** Who the switcher shows: archived people are set aside, caregivers are not tracked. */
     fun active(profiles: List<Profile>)=sort(profiles.filter { !it.archived && !it.isCaregiver })
+    /** `getTrackedProfiles`: the switcher's people, without parents who aren't tracked. */
+    fun tracked(profiles: List<Profile>)=active(profiles).filter { it.tracked }
     fun caregiverAccounts(profiles: List<Profile>)=sort(profiles.filter { !it.archived && it.isCaregiver })
     fun archived(profiles: List<Profile>)=sort(profiles.filter { it.archived })
     /** Who an entry can be attributed to: the tracked parents. */

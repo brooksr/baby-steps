@@ -245,4 +245,13 @@ class CareDomainTest {
         assertEquals("7 lb 8 oz",EventText.detail(event("growth","2026-10-16T13:00:00.000Z","weightOz" to 120),profile()))
         assertTrue(EventText.detail(event("temperature","2026-10-16T13:00:00.000Z","celsius" to 38.3),profile()).endsWith("Fever"))
     }
+
+    @Test fun untrackedParentsLeaveTheSwitcherButStayInLoggedBy() {
+        val child=profile()
+        fun parent(id: String,tracked: Boolean?=null)=Profile(JSONObject().put("id",id).put("name",id).put("kind","parent").put("createdAt","2026-09-11T00:00:00.000Z")
+            .apply { tracked?.let { put("tracked",it) } })
+        val people=listOf(child,parent("mom"),parent("dad",true))
+        org.junit.Assert.assertEquals(listOf("baby","dad"),Family.tracked(people).map { it.id })
+        org.junit.Assert.assertEquals(setOf("mom","dad"),Family.parents(people).map { it.id }.toSet())
+    }
 }

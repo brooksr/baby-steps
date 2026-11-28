@@ -211,7 +211,17 @@ fun QuickAddSheet(ui: Ui,type: EventType,edit: CareEvent?,preset: Pair<Instant,I
                         }
                     } else {
                         Muted("Running from when you tap start",Modifier.weight(1f))
-                        PrimaryButton("Start timer",icon=Lucide.play) { prefs.setTimer(profile.id,type,Instant.now()); onClose() }
+                        PrimaryButton("Start timer",icon=Lucide.play) {
+                            if(type==EventType.SLEEP) {
+                                // A sleep starts as a shared open entry (start, no end), so every phone, the web app and
+                                // Home Assistant see him asleep; a device timer stayed on this phone until it was stopped.
+                                val input=JSONObject().put("babyId",profile.id).put("type",EventType.SLEEP.key).put("startedAt",isoString(Instant.now()))
+                                if(accountMode && !profile.isParent) ui.actorId?.let { input.put("caregiverId",it) }
+                                if(showCaregiver && caregiverId.isNotEmpty()) { input.put("caregiverId",caregiverId); prefs.caregiverId=caregiverId }
+                                CareRepository.addEvent(context,input)
+                            } else prefs.setTimer(profile.id,type,Instant.now())
+                            onClose()
+                        }
                     }
                 }
             }

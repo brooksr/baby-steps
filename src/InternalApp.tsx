@@ -22,12 +22,13 @@ import { Learn } from './components/Learn';
 import { CAREGIVER_EVENT_TYPES } from './domain/access';
 import { getLocalDateKey } from './domain/dates';
 import { downloadText } from './domain/download';
-import { createFamilyProfile, getActiveProfiles, isChild, isParent } from './domain/family';
+import { createFamilyProfile, getTrackedProfiles, isChild, isParent } from './domain/family';
 import { getFirstYearEvents } from './domain/firstYear';
 import type { BootstrapData, InternalFamily, RecordCollection } from './domain/internalApi';
 import { loadActiveTimers, saveActiveTimers, timersAfterSave, type ActiveTimers, type TimerType } from './domain/timers';
 import { applyTheme, getInitialTheme } from './domain/theme';
 import type { CareEventType, CreateCareEventInput, TrackerExport } from './domain/types';
+import { getActiveSleep } from './domain/summary';
 import { showInternalGoogle } from './storage/internalGoogle';
 import { INTERNAL_API, InternalClient, InternalRequestError, internalRequest, type QueuedMutation } from './storage/internalClient';
 import { OtherAccountError, withRecentSignIn } from './storage/internalReauth';
@@ -118,7 +119,7 @@ export default function InternalApp() {
       if (current.current === next) current.current = undefined; next.close(); };
   },[api,family,session]);
   const people = data?.data.profiles ?? (data ? [data.data.profile] : []);
-  const profile = getActiveProfiles(people).find((p) => p.id === activeId) ?? getActiveProfiles(people)[0];
+  const profile = getTrackedProfiles(people).find((p) => p.id === activeId) ?? getTrackedProfiles(people)[0];
   const timerKey = session && family && profile ? `internal:${api}:${session.accountId}:${family}:${profile.id}` : '';
   useEffect(() => { setTimers(timerKey ? loadActiveTimers(timerKey) : {}); },[timerKey]);
   async function run(action: () => Promise<void>) { setError(''); setNotice(''); setBusy(true); try { await action(); } catch (e) { setError(e instanceof Error ? e.message : 'Could not save'); } finally { setBusy(false); } }
@@ -168,13 +169,21 @@ export default function InternalApp() {
   function storeTimers(next: ActiveTimers) { setTimers(next); saveActiveTimers(timerKey,next); }
   // Starting a timer closes the dialog, as in the legacy app: the entry is
   // finished from the running timer later, not saved on its start now.
-  function changeTimer(type: TimerType,start: boolean) { const next = { ...timers }; if (start) next[type] = { startedAt:new Date().toISOString() }; else delete next[type]; storeTimers(next); if (start) closeDialog(); }
+  // A sleep starts as a shared open entry (start, no end) rather than a timer on this device, so every phone, this
+  // app elsewhere and Home Assistant see him asleep. Tapping Sleep while it runs finishes that entry, ending now.
+  const openSleep = getActiveSleep(events);
+  function openCare(type: CareEventType) { if (type === 'sleep' && !timers.sleep && openSleep) setEditing({ ...openSleep,endedAt:new Date().toISOString() }); else setDialog(type); }
+  const shownTimers: ActiveTimers = openSleep && !timers.sleep ? { ...timers,sleep:{ startedAt:openSleep.startedAt } } : timers;
+  function changeTimer(type: TimerType,start: boolean) {
+    if (type === 'sleep' && start) { void run(async () => { await mutate('events',crypto.randomUUID(),'save',{ type:'sleep',startedAt:new Date().toISOString(),babyId:profile!.id,
+      ...(data!.actorProfileId ? { caregiverId:data!.actorProfileId } : {}) }); closeDialog(); }); return; }
+    const next = { ...timers }; if (start) next[type] = { startedAt:new Date().toISOString() }; else delete next[type]; storeTimers(next); if (start) closeDialog(); }
   async function saveEvent(input: CreateCareEventInput) { const id = editing?.id ?? crypto.randomUUID(); await mutate('events',id,'save',{ ...input,babyId:profile!.id });
     // A new entry saved over a running timer ends that timer; otherwise the next one would open on its old start.
     const next = timersAfterSave(timers,input.type,Boolean(editing)); if (next !== timers) storeTimers(next);
     closeDialog(); }
   return <div className="app-shell internal-app">
-    <header className="app-header"><a className="app-brand" href={import.meta.env.BASE_URL} aria-label="BabySteps home"><img src={`${import.meta.env.BASE_URL}icons/icon-96.png`} alt="" width="40" height="40" /></a><ChildSwitcher activeId={profile.id} profiles={people} onSelect={(id) => { setActiveId(id); setView('Home'); }} />
+    <header className="app-header"><a className="app-brand" href={import.meta.env.BASE_URL} aria-label="BabySteps home"><img src={`${import.meta.env.BASE_URL}icons/header-logo.png`} alt="" width="40" height="40" /></a><ChildSwitcher activeId={profile.id} profiles={people} onSelect={(id) => { setActiveId(id); setView('Home'); }} />
       {families.length > 1 && <label>Family<select value={family} onChange={(e) => { setData(undefined); setQueue([]); setFamily(e.target.value); }}>{families.map((f) => <option key={f.familyId} value={f.familyId}>{f.name}</option>)}</select></label>}
       <button className={offline && !busy && !syncing ? 'icon-button header-sync offline' : 'icon-button header-sync'} type="button" aria-label="Sync now" title={offline ? 'Offline · changes stay on this device until you reconnect' : 'Sync now'} disabled={busy} onClick={() => void run(async () => {
         // No connection is the offline icon, not a banner pushing the page down.
@@ -191,7 +200,7 @@ export default function InternalApp() {
       <button onClick={() => void run(async () => { await client!.discard(row.order!); await reload(); })}>Discard queued change</button></div>)}
       <button onClick={() => downloadText('babysteps-pending.json',JSON.stringify(queue,null,2),'application/json')}>Export pending changes</button></section>}
     {showing === 'Home' && (parent ? <ParentDashboard activeTimers={timers} childEvents={childEvents} events={events} profile={profile} profiles={people} todayKey={getLocalDateKey(new Date())} onAdd={setDialog} /> :
-      <Dashboard activeTimers={timers} allowedTypes={caregiver ? CAREGIVER_EVENT_TYPES : undefined} events={events} profile={profile} profiles={people} todayKey={getLocalDateKey(new Date())} onAdd={setDialog} onOpenLog={caregiver ? undefined : (type) => { setLogTypeFilter(type); setView('Log'); }}
+      <Dashboard activeTimers={shownTimers} allowedTypes={caregiver ? CAREGIVER_EVENT_TYPES : undefined} events={events} profile={profile} profiles={people} todayKey={getLocalDateKey(new Date())} onAdd={openCare} onOpenLog={caregiver ? undefined : (type) => { setLogTypeFilter(type); setView('Log'); }}
         onOpenEntry={caregiver ? undefined : (entry) => { setLogTypeFilter(null); setView('Log'); window.history.replaceState(null,'','#log'); setEditing(entry); }} />)}
     {showing === 'Log' && <Log key={`${profile.id}:${logTypeFilter ?? 'all'}`} initialType={logTypeFilter} events={events} firstYearEvents={getFirstYearEvents(profile,events)} profile={profile} profiles={people} onAdd={setDialog} onDelete={(id) => mutate('events',id,'remove')} onEdit={setEditing} />}
     {showing === 'Reports' && (parent ? <ParentReports childEvents={childEvents} events={events} profile={profile} profiles={people} /> : <Reports events={events} profile={profile} profiles={people}

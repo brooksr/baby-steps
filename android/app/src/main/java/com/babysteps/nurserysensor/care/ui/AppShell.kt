@@ -33,7 +33,9 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.repeatOnLifecycle
 import com.babysteps.nurserysensor.care.data.CareRepository
 import com.babysteps.nurserysensor.care.data.DevicePrefs
+import com.babysteps.nurserysensor.care.domain.Cadence
 import com.babysteps.nurserysensor.care.domain.Dates
+import com.babysteps.nurserysensor.care.domain.EventText
 import com.babysteps.nurserysensor.care.domain.Family
 import com.babysteps.nurserysensor.care.domain.Summary
 import com.babysteps.nurserysensor.nursery.LoggedSleep
@@ -123,7 +125,7 @@ fun CareApp(nursery: @Composable () -> Unit) {
         LaunchedEffect(refused) { refused?.let { snackbar.showSnackbar("Not saved: $it"); CareRepository.clearRefused() } }
 
         val tracker=state.tracker
-        val active=remember(tracker) { Family.active(tracker.profiles) }
+        val active=remember(tracker) { Family.tracked(tracker.profiles) }
         // The stored person may have been archived on another device: land on whoever is first.
         val profile=active.find { it.id==activeId } ?: active.firstOrNull { it.isChild } ?: active.firstOrNull()
 
@@ -144,7 +146,11 @@ fun CareApp(nursery: @Composable () -> Unit) {
                 val childIds=tracker.profiles.filter { it.isChild }.map { it.id }.toSet()
                 val timers=remember(profile.id,timerRevision) { prefs.timers(profile.id) }
                 val ui=Ui(tracker,profile,tracker.profiles,events,if(profile.isParent) tracker.events.filter { it.babyId in childIds } else emptyList(),timers,
-                    onAdd={ editing=null; preset=null; addType=it },onEdit={ addType=null; editing=it },onDelete={ deleting=it },
+                    onAdd={ t ->
+                        // Sleep while a shared sleep is running (and no device timer): finish that entry, ending now.
+                        val open=if(t==EventType.SLEEP && !timers.containsKey(EventType.SLEEP)) Summary.activeSleep(events) else null
+                        if(open!=null) { addType=null; editing=open; preset=open.start to Instant.now() } else { editing=null; preset=null; addType=t }
+                    },onEdit={ addType=null; editing=it },onDelete={ deleting=it },
                     openLog={ if(!state.caregiver) { logFilter=it; tab=Tab.LOG } },openDetail={ detail=it },navigate={ tab=it },
                     caregiver=state.caregiver,actorId=state.actorProfileId,selectProfile={ activeId=it; prefs.activeProfileId=it },logSleep={ s,e -> editing=null; preset=s to e; addType=EventType.SLEEP })
 
@@ -158,7 +164,12 @@ fun CareApp(nursery: @Composable () -> Unit) {
                     val timer=child?.let { prefs.timers(it.id)[EventType.SLEEP] }
                     val open=Summary.activeSleep(childEvents)
                     val logged=child?.let { LoggedSleep(timer ?: open?.start,Summary.last(childEvents) { it.type==EventType.SLEEP }?.end) }
-                    NurseryLiveDialog(logged,child?.firstName,onSuggestion=if(state.caregiver || child==null) null else ({ suggestion ->
+                    val lastFeed=Summary.last(childEvents) { it.type==EventType.FEED }
+                    val lastDiaper=Summary.last(childEvents) { it.type==EventType.DIAPER }
+                    val nextFeed=child?.let { Cadence.nextFeed(childEvents,Dates.now()) }
+                    val care=child?.let { CareNow(lastFeed?.start,lastFeed?.let { e -> EventText.detail(e,it) },lastDiaper?.start,lastDiaper?.let { e -> EventText.detail(e,it) },
+                        nextFeed?.let { n -> if(n.minutesAway>0) "~${Dates.clockRange(n.windowStart,n.windowEnd)}" else "Due now" }) }
+                    NurseryLiveDialog(logged,child?.firstName,care,onSuggestion=if(state.caregiver || child==null) null else ({ suggestion ->
                         // Opens the usual sleep form, filled in from the camera; nothing is saved until someone taps Save.
                         live=false
                         if(profile.id!=child.id) { activeId=child.id; prefs.activeProfileId=child.id }
@@ -208,7 +219,8 @@ fun CareApp(nursery: @Composable () -> Unit) {
 private fun Header(active: List<Profile>,profile: Profile,syncing: Boolean,offline: Boolean,onSelect: (String) -> Unit,onHome: () -> Unit,onLive: (() -> Unit)?,onSync: () -> Unit) {
     val p=LocalPalette.current
     Row(Modifier.fillMaxWidth().padding(horizontal=16.dp,vertical=10.dp),verticalAlignment=Alignment.CenterVertically) {
-        Image(painterResource(R.mipmap.ic_launcher_foreground),"BabySteps home",Modifier.size(40.dp).clip(Radius).background(p.panel).clickable(onClick=onHome))
+        // The logo without its square: the launcher art has a baked-in white background (drawable-nodpi/header_logo.png).
+        Image(painterResource(R.drawable.header_logo),"BabySteps home",Modifier.size(40.dp).clip(Radius).clickable(onClick=onHome))
         Spacer(Modifier.width(8.dp))
         // Only with more than one person, so a single-baby tracker looks untouched.
         if(active.size>1) Row(Modifier.weight(1f).horizontalScroll(rememberScrollState()).clip(Radius).background(p.panel).border(1.dp,p.line,Radius).padding(3.dp),

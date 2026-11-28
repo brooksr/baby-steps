@@ -43,4 +43,15 @@ class NurseryStatsTest {
         assertEquals(0f,bars.level(hiss/4))
         assertTrue(bars.level(hiss)>0f)
     }
+
+    @Test fun parsesThePoseForTheOverlay() {
+        val points=org.json.JSONArray((0 until 17).map { org.json.JSONArray(listOf(0.5+it/100.0,0.3,if(it<3) 0.6 else 0.1)) })
+        val o=org.json.JSONObject().put("state","asleep").put("pose",org.json.JSONObject().put("present",true).put("score",0.41)
+            .put("position_guess","back").put("keypoints",points))
+        val pose=NurseryStats.parse(o).pose!!
+        org.junit.Assert.assertTrue(pose.present)
+        org.junit.Assert.assertEquals("on back",pose.positionLabel)
+        org.junit.Assert.assertEquals(0.51f,pose.points[1].first,1e-4f)
+        org.junit.Assert.assertNull(NurseryStats.parse(org.json.JSONObject().put("state","asleep")).pose)
+    }
 }

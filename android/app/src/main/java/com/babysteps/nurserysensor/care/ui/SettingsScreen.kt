@@ -182,7 +182,7 @@ private fun FamilyPanel(ui: Ui,metric: Boolean,ouncesOnly: Boolean,timezone: Str
     fun archive(person: Profile) {
         if(confirming!=person.id) { confirming=person.id; return }
         confirming=""; CareRepository.archiveProfile(context,person.id)
-        if(person.id==ui.profile.id) Family.active(ui.profiles).firstOrNull { it.id!=person.id }?.let { ui.selectProfile(it.id) }
+        if(person.id==ui.profile.id) Family.tracked(ui.profiles).firstOrNull { it.id!=person.id }?.let { ui.selectProfile(it.id) }
         onStatus("${person.firstName} is archived. Everything logged is kept, and they can come back any time.")
     }
 
@@ -207,8 +207,12 @@ private fun FamilyPanel(ui: Ui,metric: Boolean,ouncesOnly: Boolean,timezone: Str
         }
         active.forEach { person ->
             row(person,if(person.isParent) Lucide.userRound else Lucide.baby,
-                if(person.isParent) listOfNotNull(PARENT_ROLE_LABELS[person.parentRole ?: "parent"],person.phone).joinToString(" · ") else Dates.dueStatus(person),
-                active.size>1) { ui.selectProfile(person.id) }
+                if(person.isParent) listOfNotNull(PARENT_ROLE_LABELS[person.parentRole ?: "parent"],person.phone,"own entries hidden".takeIf { !person.tracked }).joinToString(" · ") else Dates.dueStatus(person),
+                active.size>1,if(person.tracked) ({ ui.selectProfile(person.id) }) else null)
+            // Hidden parents keep their entries and stay in "Logged by"; Show puts them back in the switcher.
+            if(person.isParent) SecondaryButton(if(person.tracked) "Hide ${person.firstName}'s own entries" else "Show ${person.firstName}'s own entries",icon=if(person.tracked) Lucide.archive else Lucide.archiveRestore) {
+                CareRepository.saveProfile(context,JSONObject().put("id",person.id).put("tracked",!person.tracked))
+                onStatus(if(person.tracked) "${person.firstName}'s own entries are hidden; still in Logged by." else "${person.firstName} is back in the switcher.") }
         }
         if(helpers.isNotEmpty()) { Text("Caregivers",style=display(16),color=p.ink); helpers.forEach { row(it,Lucide.heartHandshake,listOfNotNull(it.email,it.phone).joinToString(" · "),true,null) } }
         if(archived.isNotEmpty()) {
@@ -264,7 +268,7 @@ private fun AddPersonForm(kind: String,ui: Ui,units: JSONObject,timezone: String
                 when(kind) {
                     // A child already born needs no due date: the birth date stands in for it.
                     "child" -> { input.put("kind","child").put("dueDate",due.ifEmpty { birth }); birth.takeIf { it.isNotEmpty() }?.let { input.put("birthDate",it) }; gender.takeIf { it.isNotEmpty() }?.let { input.put("gender",it) } }
-                    "parent" -> { input.put("kind","parent").put("parentRole",role); birth.takeIf { it.isNotEmpty() }?.let { input.put("birthDate",it) }
+                    "parent" -> { input.put("kind","parent").put("parentRole",role).put("tracked",true); birth.takeIf { it.isNotEmpty() }?.let { input.put("birthDate",it) }
                         phone.trim().takeIf { it.isNotEmpty() }?.let { input.put("phone",it) }; email.trim().lowercase().takeIf { it.isNotEmpty() }?.let { input.put("email",it) } }
                     else -> { input.put("kind","caregiver").put("email",email.trim().lowercase()); phone.trim().takeIf { it.isNotEmpty() }?.let { input.put("phone",it) } }
                 }

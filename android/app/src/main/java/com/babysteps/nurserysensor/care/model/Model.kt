@@ -120,6 +120,8 @@ class Profile(val json: JSONObject) {
     val isParent get()=kind==ProfileKind.PARENT
     val isCaregiver get()=kind==ProfileKind.CAREGIVER
     val archived get()=json.str("archivedAt")!=null
+    /** `isTracked`: a parent is a tracked person (switcher, own entries) only with `tracked: true`. */
+    val tracked get()=!isParent || json.optBoolean("tracked",false)
     val createdAt: String get()=json.optString("createdAt")
     val birthDate: String? get()=json.str("birthDate")
     val dueDate: String? get()=json.str("dueDate")

@@ -33,6 +33,10 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.platform.LocalContext
@@ -100,6 +104,11 @@ class NurseryCamera(context: Context) {
         get()=prefs.getBoolean("noise-filter",true)
         set(value) { prefs.edit().putBoolean("noise-filter",value).apply() }
 
+    /** Draw the analyzer's pose keypoints over the picture (experimental). */
+    var poseOverlay: Boolean
+        get()=prefs.getBoolean("pose-overlay",false)
+        set(value) { prefs.edit().putBoolean("pose-overlay",value).apply() }
+
     /** Quarter turns added to the analyzer's head-up guess (the Turn button), kept when he's laid the other way. */
     var turnOffset: Int
         get()=prefs.getInt("turn-offset",0)
@@ -120,9 +129,12 @@ class NurseryCamera(context: Context) {
     }
 }
 
+/** The log's latest care, shown under the camera's state: what a parent checks at 3 AM before deciding anything. */
+data class CareNow(val feedAt: java.time.Instant?,val feed: String?,val diaperAt: java.time.Instant?,val diaper: String?,val nextFeed: String?)
+
 @OptIn(UnstableApi::class)
 @Composable
-fun NurseryLiveDialog(logged: LoggedSleep?=null,name: String?=null,onSuggestion: ((LoggedSleep.Suggestion) -> Unit)?=null,onClose: () -> Unit) {
+fun NurseryLiveDialog(logged: LoggedSleep?=null,name: String?=null,care: CareNow?=null,onSuggestion: ((LoggedSleep.Suggestion) -> Unit)?=null,onClose: () -> Unit) {
     val context=LocalContext.current
     val camera=remember { NurseryCamera(context) }
     val hd=remember { camera.hd }
@@ -132,6 +144,7 @@ fun NurseryLiveDialog(logged: LoggedSleep?=null,name: String?=null,onSuggestion:
     var buffering by remember { mutableStateOf(true) }
     var details by remember { mutableStateOf(true) }
     var zoom by remember { mutableStateOf(camera.zoom) }
+    var poseOverlay by remember { mutableStateOf(camera.poseOverlay) }
     val feed=rememberStatsFeed(camera.statsUrl)
     var turnOffset by remember { mutableIntStateOf(camera.turnOffset) }
     val view=feed.stats?.view?.let { it.copy(turn=(it.turn+turnOffset)%360) }
@@ -192,6 +205,63 @@ fun NurseryLiveDialog(logged: LoggedSleep?=null,name: String?=null,onSuggestion:
                     .graphicsLayer { scaleX=scale; scaleY=scale; translationX=moveX; translationY=moveY; rotationZ=turn }
                     .clickable(interactionSource=null,indication=null) { details=!details },
                     update={ it.player=player },onRelease={ it.player=null })
+                // The crib area and the pose over the picture, in the same zoom and turn, placed on the fitted video's rectangle.
+                val pose=feed.stats?.pose
+                val crib=feed.stats?.crib
+                if(poseOverlay && (pose!=null || crib!=null)) {
+                    val aspect=player.videoSize.let { if(it.width>0 && it.height>0) it.width.toFloat()/it.height else 16f/9 }
+                    Canvas(Modifier.fillMaxSize().clipToBounds().graphicsLayer { scaleX=scale; scaleY=scale; translationX=moveX; translationY=moveY; rotationZ=turn }) {
+                        val (vw,vh)=if(size.width/size.height>aspect) size.height*aspect to size.height else size.width to size.width/aspect
+                        val left=(size.width-vw)/2; val top=(size.height-vh)/2
+                        val px=1.dp.toPx()/scale   // one screen dp whatever the zoom
+                        crib?.let { (l,t,r,b) ->
+                            drawRoundRect(Color.Black.copy(alpha=0.5f),Offset(left+l*vw,top+t*vh),Size((r-l)*vw,(b-t)*vh),CornerRadius(6*px),style=Stroke(4*px))
+                            drawRoundRect(Color.White.copy(alpha=0.85f),Offset(left+l*vw,top+t*vh),Size((r-l)*vw,(b-t)*vh),CornerRadius(6*px),
+                                style=Stroke(2*px,pathEffect=PathEffect.dashPathEffect(floatArrayOf(10*px,6*px))))
+                        }
+                        if(pose==null) return@Canvas
+                        fun seen(i: Int)=pose.points[i].third>=POSE_MIN
+                        fun at(i: Int)=Offset(left+pose.points[i].first*vw,top+pose.points[i].second*vh)
+                        val dim=if(pose.present) 1f else 0.55f   // a weak pose is drawn faded
+                        // Torso: shaded between the shoulders and hips it found.
+                        val torso=NurseryStats.Pose.TORSO.filter(::seen)
+                        if(torso.size>=3) drawPath(Path().apply { moveTo(at(torso[0]).x,at(torso[0]).y); torso.drop(1).forEach { lineTo(at(it).x,at(it).y) }; this.close() },  // this.: a bare close() is the view's own close
+                            POSE_TORSO.copy(alpha=0.35f*dim))
+                        // Limbs: his left and right in their own colours, outlined so they read on the grey night picture.
+                        fun limb(a: Int,b: Int,color: Color) { if(seen(a) && seen(b)) {
+                            drawLine(Color.Black.copy(alpha=0.6f*dim),at(a),at(b),strokeWidth=7*px,cap=StrokeCap.Round)
+                            drawLine(color.copy(alpha=dim),at(a),at(b),strokeWidth=4*px,cap=StrokeCap.Round) } }
+                        limb(5,6,POSE_TORSO); limb(11,12,POSE_TORSO); limb(5,11,POSE_TORSO); limb(6,12,POSE_TORSO)
+                        NurseryStats.Pose.LEFT_LIMBS.forEach { (a,b) -> limb(a,b,POSE_LEFT) }
+                        NurseryStats.Pose.RIGHT_LIMBS.forEach { (a,b) -> limb(a,b,POSE_RIGHT) }
+                        // Joints, and hands/feet a little bigger.
+                        (5..16).filter(::seen).forEach { i ->
+                            val color=when { i in 11..12 || i in 5..6 -> POSE_TORSO; i%2==1 -> POSE_LEFT; else -> POSE_RIGHT }
+                            val r=(if(i in listOf(9,10,15,16)) 5f else 3.5f)*px
+                            drawCircle(Color.Black.copy(alpha=0.6f*dim),r+1.5f*px,at(i)); drawCircle(color.copy(alpha=dim),r,at(i))
+                        }
+                        // Head: a ring round the face points it found (nose, eyes, ears), with the nose marked.
+                        val face=NurseryStats.Pose.HEAD.filter(::seen)
+                        if(face.isNotEmpty()) {
+                            val c=Offset(face.map { at(it).x }.average().toFloat(),face.map { at(it).y }.average().toFloat())
+                            val shoulders=if(seen(5) && seen(6)) (at(5)-at(6)).getDistance() else 0f
+                            val r=maxOf(face.maxOf { (at(it)-c).getDistance() }*1.6f,shoulders*0.35f,10*px)
+                            drawCircle(Color.Black.copy(alpha=0.6f*dim),r,c,style=Stroke(5*px))
+                            drawCircle(POSE_HEAD.copy(alpha=dim),r,c,style=Stroke(3*px))
+                            if(seen(0)) { drawCircle(Color.Black.copy(alpha=0.6f*dim),4.5f*px,at(0)); drawCircle(POSE_HEAD.copy(alpha=dim),3*px,at(0)) }
+                        }
+                    }
+                    // What the colours mean (not turned with the picture).
+                    Row(Modifier.align(Alignment.TopStart).statusBarsPadding().padding(start=12.dp,top=64.dp).clip(RoundedCornerShape(10.dp))
+                            .background(Color.Black.copy(alpha=0.55f)).padding(horizontal=10.dp,vertical=6.dp),
+                        horizontalArrangement=Arrangement.spacedBy(10.dp),verticalAlignment=Alignment.CenterVertically) {
+                        @Composable fun Key(color: Color,label: String) = Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(4.dp)) {
+                            Box(Modifier.size(10.dp).clip(RoundedCornerShape(5.dp)).background(color)); Text(label,style=body(12,600),color=Color.White) }
+                        Key(POSE_HEAD,"Head"); Key(POSE_LEFT,"His left"); Key(POSE_RIGHT,"His right")
+                        Text(when { pose==null -> "Crib · no pose"; pose.present -> "Seen ${(pose.score*100).toInt()}%"; else -> "Not sure ${(pose.score*100).toInt()}%" },
+                            style=body(12,700),color=if(pose?.present==true) Color(0xFF7BE0A1) else Color(0xFFFFC857))
+                    }
+                }
                 if(failed) Column(Modifier.align(Alignment.Center).padding(24.dp),horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.spacedBy(12.dp)) {
                     Text("Can't reach the nursery camera. Live view works on home Wi-Fi.",style=body(15,600),color=Color.White)
                     Text("Trying again…",style=body(13),color=Color.White.copy(alpha=0.7f))
@@ -199,7 +269,7 @@ fun NurseryLiveDialog(logged: LoggedSleep?=null,name: String?=null,onSuggestion:
                 } else if(buffering) CircularProgressIndicator(Modifier.align(Alignment.Center),color=Color.White)
                 // Landscape: a card in the corner, so the stats don't cover most of a short, wide picture.
                 val wide=LocalConfiguration.current.orientation==Configuration.ORIENTATION_LANDSCAPE
-                if(details) LiveDetails(camera.statsUrl,feed,logged,name,onSuggestion,if(wide) Modifier.align(Alignment.BottomEnd).navigationBarsPadding().padding(12.dp).width(400.dp)
+                if(details) LiveDetails(camera.statsUrl,feed,logged,name,care,onSuggestion,if(wide) Modifier.align(Alignment.BottomEnd).navigationBarsPadding().padding(12.dp).width(400.dp)
                     .clip(RoundedCornerShape(16.dp)).background(Color.Black.copy(alpha=0.6f)) else Modifier.align(Alignment.BottomCenter).fillMaxWidth()
                     .background(Brush.verticalGradient(listOf(Color.Transparent,Color.Black.copy(alpha=0.75f)))).navigationBarsPadding(),compact=wide)
             }
@@ -211,6 +281,8 @@ fun NurseryLiveDialog(logged: LoggedSleep?=null,name: String?=null,onSuggestion:
                     if(view!=null || zoom) TextButton({ zoom=!zoom; camera.zoom=zoom }) { Text(if(zoom) "Room" else "Zoom",style=body(14,700),color=Color.White) }
                     // The head-up turn is a guess; a tap turns it a quarter and is remembered.
                     if(zoom && view!=null) IconButton({ turnOffset=(turnOffset+90)%360; camera.turnOffset=turnOffset }) { Icon(Lucide.rotateCw,"Turn the picture",tint=Color.White) }
+                    if(feed.stats?.pose!=null || feed.stats?.crib!=null || poseOverlay) TextButton({ poseOverlay=!poseOverlay; camera.poseOverlay=poseOverlay }) {
+                        Text("Pose",style=body(14,700),color=if(poseOverlay) Color(0xFF7BE0A1) else Color.White) }
                     IconButton({ muted=!muted; NurseryPlayer.muted=muted }) { Icon(if(muted) Lucide.volumeOff else Lucide.volume,if(muted) "Unmute" else "Mute",tint=Color.White) }
                 }
                 IconButton(close) { Icon(Lucide.x,"Close",tint=Color.White) }
@@ -272,48 +344,71 @@ private fun rememberStatsFeed(statsUrl: String): StatsFeed {
 }
 
 @Composable
-private fun LiveDetails(statsUrl: String,feed: StatsFeed,logged: LoggedSleep?,name: String?,onSuggestion: ((LoggedSleep.Suggestion) -> Unit)?,modifier: Modifier,compact: Boolean=false) {
+private fun LiveDetails(statsUrl: String,feed: StatsFeed,logged: LoggedSleep?,name: String?,care: CareNow?,onSuggestion: ((LoggedSleep.Suggestion) -> Unit)?,modifier: Modifier,compact: Boolean=false) {
     val stats=feed.stats
     val fetchedAt=feed.fetchedAt
     val unreachable=feed.unreachable
     var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
     LaunchedEffect(Unit) { while(true) { now=System.currentTimeMillis(); delay(1_000) } }
     val since=if(fetchedAt==0L) 0L else (now-fetchedAt)/1000
-    Column(modifier.padding(horizontal=16.dp).padding(top=if(compact) 12.dp else 28.dp,bottom=12.dp),verticalArrangement=Arrangement.spacedBy(if(compact) 6.dp else 10.dp)) {
-        SoundBars(Modifier.fillMaxWidth().height(if(compact) 24.dp else 36.dp))
+    val instant=java.time.Instant.ofEpochMilli(now)
+    val dim=Color.White.copy(alpha=0.7f)
+    // Reading order: what he's doing now and for how long; the log's last feed and diaper; the log's sleep;
+    // then the quieter numbers. ("In bed" is gone: it counted from the last time the camera saw the bassinet
+    // empty, which can be days, and said nothing a parent acts on.)
+    Column(modifier.padding(horizontal=16.dp).padding(top=if(compact) 12.dp else 28.dp,bottom=12.dp),verticalArrangement=Arrangement.spacedBy(if(compact) 8.dp else 12.dp)) {
+        SoundBars(Modifier.fillMaxWidth().height(if(compact) 20.dp else 28.dp))
         val s=stats
-        if(statsUrl.isBlank()) Text("Add the home server's address in Settings → Nursery camera to see sleep stats here.",style=body(12),color=Color.White.copy(alpha=0.7f))
-        else if(s==null) Text(if(unreachable) "Sleep stats unavailable (home Wi-Fi only)." else "Loading sleep stats…",style=body(12),color=Color.White.copy(alpha=0.7f))
+        if(statsUrl.isBlank()) Text("Add the home server's address in Settings → Nursery camera to see sleep stats here.",style=body(12),color=dim)
+        else if(s==null) Text(if(unreachable) "Sleep stats unavailable (home Wi-Fi only)." else "Loading sleep stats…",style=body(12),color=dim)
         else {
             // Durations keep counting between the 5-second reports.
             fun live(v: Long?)=v?.plus(since)
-            Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(8.dp)) {
-                Text(s.headline,style=display(20),color=if(s.crying) Color(0xFFFF8A80) else if(s.fussing) Color(0xFFFFD180) else Color.White)
-                Text(when {
-                    s.asleep!=null -> "for ${NurseryStats.duration(live(s.asleep))}"
-                    s.lastCryAgo!=null && !s.crying -> "last cry ${NurseryStats.duration(live(s.lastCryAgo))} ago"
-                    else -> ""
-                },style=body(13,600),color=Color.White.copy(alpha=0.8f))
+            fun at(secondsAgo: Long?)=secondsAgo?.let { Dates.clock(instant.minusSeconds(it)) }
+            val inState=if(s.asleep!=null) live(s.asleep) else if(s.state!="absent" && s.state!="paused") live(s.wokeAgo) else null
+            val tone=if(s.crying) Color(0xFFFF8A80) else if(s.fussing) Color(0xFFFFD180) else Color.White
+            Column(verticalArrangement=Arrangement.spacedBy(2.dp)) {
+                Row(verticalAlignment=Alignment.Bottom,horizontalArrangement=Arrangement.spacedBy(10.dp)) {
+                    Text(s.headline,style=display(if(compact) 22 else 28),color=tone)
+                    if(inState!=null) Text(NurseryStats.duration(inState),style=display(if(compact) 18 else 22),color=tone.copy(alpha=0.85f))
+                }
+                val sub=when {
+                    s.asleep!=null -> listOfNotNull(at(live(s.asleep))?.let { "since $it" },s.settle?.let { "took ${NurseryStats.duration(it)} to settle" })
+                    inState!=null -> listOfNotNull(at(inState)?.let { "awake since $it" },s.lastCryAgo?.takeIf { !s.crying }?.let { "last cry ${NurseryStats.duration(live(it))} ago" })
+                    else -> listOfNotNull(s.lastCryAgo?.takeIf { !s.crying }?.let { "last cry ${NurseryStats.duration(live(it))} ago" })
+                }
+                if(sub.isNotEmpty()) Text(sub.joinToString(" · "),style=body(13,600),color=dim)
             }
-            if(logged!=null) LoggedLine(logged,s,name,java.time.Instant.ofEpochMilli(now),onSuggestion)
-            Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween) {
-                Kpi("In bed",NurseryStats.duration(live(s.inBed)))
-                Kpi("Asleep",NurseryStats.duration(live(s.asleep)))
-                Kpi(if(s.asleep!=null) "Took to settle" else "Settling for",NurseryStats.duration(if(s.asleep!=null) s.settle else live(s.settle)))
-                Kpi("Moves/min","${s.movesPerMinute}")
+            care?.takeIf { it.feedAt!=null || it.diaperAt!=null }?.let { c ->
+                Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(8.dp)) {
+                    val m=Modifier.weight(1f)
+                    CareTile("Last feed",c.feedAt?.let { Dates.ago(it,instant) } ?: "—",listOfNotNull(c.feedAt?.let(Dates::clock),c.feed).joinToString(" · "),m)
+                    CareTile("Last diaper",c.diaperAt?.let { Dates.ago(it,instant) } ?: "—",listOfNotNull(c.diaperAt?.let(Dates::clock),c.diaper).joinToString(" · "),m)
+                    if(!compact && c.nextFeed!=null) CareTile("Next feed",c.nextFeed,"expected",m)
+                }
             }
-            Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween) {
-                Kpi("Slept · ${s.windowHours} h",NurseryStats.duration(s.totalAsleep+(if(s.asleep!=null) since else 0)))
-                Kpi("Longest",NurseryStats.duration(s.longestSleep))
-                Kpi("Wakes","${s.wakes}")
-                Kpi("Cries","${s.cries}")
-            }
+            if(logged!=null) LoggedLine(logged,s,name,instant,onSuggestion)
+            s.pose?.takeIf { it.present }?.let { pose -> Text("Position (test): ${pose.positionLabel} · pose ${String.format(Locale.US,"%.2f",pose.score)}",
+                style=body(12,600),color=if(pose.guess=="stomach?") Color(0xFFFFD180) else Color.White.copy(alpha=0.8f)) }
             s.position?.let { pos -> Text(pos.summary(now),style=body(12,600),
                 color=if(pos.faceCovered=="yes" || pos.position=="stomach") Color(0xFFFFD180) else Color.White.copy(alpha=0.8f)) }
-            if(!compact || s.video!="ok") Text(if(s.video!="ok") "Camera picture ${if(s.video=="dark") "too dark to judge" else "not reaching the analyzer"} · report ${since}s old"
-                 else "Report ${(s.reportAge ?: 0)+since}s behind the camera · updates every 5 s",
-                style=body(11),color=Color.White.copy(alpha=0.6f))
+            Text(listOf("Last ${s.windowHours} h: slept ${NurseryStats.duration(s.totalAsleep+(if(s.asleep!=null) since else 0))}",
+                    "longest ${NurseryStats.duration(s.longestSleep)}","${s.wakes} ${if(s.wakes==1) "wake" else "wakes"}","${s.cries} ${if(s.cries==1) "cry" else "cries"}").joinToString(" · "),
+                style=body(12,600),color=dim)
+            Text(if(s.video!="ok") "Camera picture ${if(s.video=="dark") "too dark to judge" else "not reaching the analyzer"} · report ${since}s old"
+                 else "${s.movesPerMinute} moves/min · report ${(s.reportAge ?: 0)+since}s behind the camera",
+                style=body(11),color=Color.White.copy(alpha=if(s.video!="ok") 0.85f else 0.5f))
         }
+    }
+}
+
+/** One of the log's care facts on the picture: label, how long ago (the number to read), then the clock time and detail. */
+@Composable
+private fun CareTile(label: String,value: String,detail: String,modifier: Modifier) {
+    Column(modifier.clip(RoundedCornerShape(12.dp)).background(Color.White.copy(alpha=0.12f)).padding(horizontal=10.dp,vertical=8.dp)) {
+        Text(label,style=body(11,600),color=Color.White.copy(alpha=0.65f))
+        Text(value,style=body(16,700),color=Color.White,maxLines=1)
+        if(detail.isNotEmpty()) Text(detail,style=body(11),color=Color.White.copy(alpha=0.65f),maxLines=2)
     }
 }
 
@@ -338,14 +433,6 @@ private fun LoggedLine(logged: LoggedSleep,stats: NurseryStats,name: String?,now
     }
 }
 
-@Composable
-private fun Kpi(label: String,value: String) {
-    Column(Modifier.widthIn(min=64.dp)) {
-        Text(value,style=body(17,700),color=Color.White)
-        Text(label,style=body(11),color=Color.White.copy(alpha=0.65f))
-    }
-}
-
 /** The last two seconds of sound, newest on the right: green, amber when loud, red when very loud. */
 @Composable
 private fun SoundBars(modifier: Modifier) {
@@ -363,6 +450,13 @@ private fun SoundBars(modifier: Modifier) {
 }
 
 private const val CAMERA_DELAY_MS=500L
+
+/** Keypoints below this score aren't drawn (MoveNet's own demos use 0.2-0.3). */
+private const val POSE_MIN=0.2f
+private val POSE_HEAD=Color(0xFFFFE08A)
+private val POSE_TORSO=Color(0xFFE8E8E8)
+private val POSE_LEFT=Color(0xFF5BC8FF)
+private val POSE_RIGHT=Color(0xFFFF8A5B)
 
 private const val LOCAL_NETWORK="android.permission.ACCESS_LOCAL_NETWORK"
 

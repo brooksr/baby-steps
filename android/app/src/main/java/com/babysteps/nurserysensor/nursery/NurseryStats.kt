@@ -36,7 +36,27 @@ data class NurseryStats(
     val view: View?=null,
     /** The experimental position check's last answer (log-only on the server; shown as a test here). */
     val position: Position?=null,
+    /** The analyzer's latest pose (MoveNet), for the optional overlay; null when it's older than 30 s or off. */
+    val pose: Pose?=null,
+    /** The analyzer's crib area (left, top, right, bottom frame fractions): what the pose and movement look at. */
+    val crib: List<Float>?=null,
 ) {
+    /** [points] are 17 MoveNet keypoints as x, y frame fractions and a score; [guess] the experimental sleep position. */
+    data class Pose(val present: Boolean,val score: Float,val guess: String,val points: List<Triple<Float,Float,Float>>) {
+        val positionLabel get()=when(guess) { "back" -> "on back"; "side" -> "on side"; "stomach?" -> "on stomach?"; else -> "position unclear" }
+        companion object {
+            /** MoveNet's skeleton: pairs of keypoint indexes. */
+            val EDGES=listOf(0 to 1,0 to 2,1 to 3,2 to 4,5 to 6,5 to 7,7 to 9,6 to 8,8 to 10,5 to 11,6 to 12,11 to 12,11 to 13,13 to 15,12 to 14,14 to 16)
+            /** Limbs by side (MoveNet's own left/right, i.e. his): upper arm, forearm, thigh, shin. */
+            val LEFT_LIMBS=listOf(5 to 7,7 to 9,11 to 13,13 to 15)
+            val RIGHT_LIMBS=listOf(6 to 8,8 to 10,12 to 14,14 to 16)
+            /** Shoulders and hips, in order round the torso. */
+            val TORSO=listOf(5,6,12,11)
+            /** Nose, eyes, ears. */
+            val HEAD=0..4
+        }
+    }
+
     /** [box] is left, top, right, bottom as fractions of the frame; [turn] the clockwise degrees that put his head at the top. */
     data class View(val box: List<Float>,val turn: Int)
 
@@ -93,6 +113,10 @@ data class NurseryStats(
                 babyPresent = p.optBoolean("baby_present", true), position = p.optString("position", "unclear"),
                 faceVisible = p.optBoolean("face_visible"), faceCovered = p.optString("face_covered", "unclear"),
                 headAt = p.optString("head_at", "unclear")) }?.takeIf { o.getJSONObject("position").has("position") },
+            pose = o.optJSONObject("pose")?.let { p -> p.optJSONArray("keypoints")?.takeIf { it.length()==17 }?.let { k ->
+                Pose(p.optBoolean("present"),p.optDouble("score",0.0).toFloat(),p.optString("position_guess","unclear"),
+                    List(17) { i -> k.getJSONArray(i).let { Triple(it.getDouble(0).toFloat(),it.getDouble(1).toFloat(),it.getDouble(2).toFloat()) } }) } },
+            crib = o.optJSONArray("crib")?.takeIf { it.length()==4 }?.let { b -> List(4) { b.getDouble(it).toFloat() } },
         )
 
         /**

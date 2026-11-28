@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it } from 'vitest';
-import { createFamilyProfile, createProfileId, getCaregiverName, getCaregivers, getFirstName, getProfileKind, getStoredActiveProfileId, getStoredCaregiverId, getStoredEmergencyChild, isParent, sortProfiles, storeActiveProfileId, storeCaregiverId, storeEmergencyChild, tracksCycle } from './family';
+import { createFamilyProfile, createProfileId, getCaregiverName, getCaregivers, getFirstName, getProfileKind, getStoredActiveProfileId, getStoredCaregiverId, getStoredEmergencyChild, getTrackedProfiles, isParent, sortProfiles, storeActiveProfileId, storeCaregiverId, storeEmergencyChild, tracksCycle } from './family';
 import { createDefaultBabyProfile } from './dates';
 import type { BabyProfile } from './types';
 
@@ -130,6 +130,15 @@ describe('attributing an entry to a caregiver', () => {
 
   it('offers the parents, never the children', () => {
     expect(getCaregivers([avery, mom, dad]).map((person) => person.name)).toEqual(['Casey Example', 'Jordan Example']);
+  });
+
+  it('keeps untracked parents out of the switcher but in Logged by', () => {
+    // Parents from before the flag have none: hidden. New parents are created tracked.
+    expect(mom.tracked).toBe(true);
+    const oldMom = { ...mom, tracked: undefined }; const oldDad = { ...dad, tracked: undefined };
+    expect(getTrackedProfiles([avery, oldMom, oldDad]).map((person) => person.name)).toEqual([avery.name]);
+    expect(getTrackedProfiles([avery, mom, oldDad]).map((person) => person.name)).toEqual([avery.name, 'Casey Example']);
+    expect(getCaregivers([avery, oldMom, oldDad]).map((person) => person.name)).toEqual(['Casey Example', 'Jordan Example']);
   });
 
   it('remembers who this device logs as', () => {
