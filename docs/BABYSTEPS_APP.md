@@ -225,12 +225,36 @@ single shared bearer token, and every phone with it is the full view. Better:
 - Import currently adds only rows the sheet lacks; the web import also merges.
 - Night-shift backfill, if it is ever switched back on in the web app.
 
+**On duty (Settings → On duty)**
+
+Per phone. **On duty now** (checkbox) or **duty hours** (e.g. 5:00–8:30 every day) make this phone
+on duty; **silent alerts off duty** keeps the same alerts coming as silent notifications the rest of
+the day. On duty, alerts are read aloud **never**, **only with earbuds/headphones in** (media audio,
+so only the earbuds hear it), or **always** (alarm volume). Notifications can be silent throughout.
+Duty hours and all-day alerts are off by default, so an update never starts alerts on another phone.
+
+`care/duty/DutyService` (a `specialUse` foreground service) ticks every 15 s with a renewed partial
+wake lock while on duty and every minute without one otherwise; an exact alarm (`DutyAlarm`,
+`USE_EXACT_ALARM`) wakes it at the duty start. It refreshes the log, fires the alerts and survives a
+reboot or update (`RecoveryReceiver`). Feeds, diapers, sleep and bath each alert as their Home-card
+window opens or closes (or not at all). The feed "opens" alert comes 100 min after the last feed
+when that's before the app's 2-hour window (9 in 10 feeds from Oct 25–Nov 29 came later; early
+beats late). Alerts over an hour late are skipped; bath alerts wait for 9 AM–8 PM. Camera alerts:
+baby woke (`woke_ago` within 5 min, once per wake) and crying (at most every 10 min).
+
+Recorded in `files/duty-log.jsonl`: duty on/off (by hand or by the hours), every alert with
+minutes since the last feed, diaper and sleep, running timers, the camera's state and whether it was
+spoken, and then **done** (minutes until the answering care was logged; negative when it had
+already begun) or **missed** (nothing within 4 h). The same records are queued and sent to the home
+server's review (`POST <sleep stats address>/duty`, the nursery analyzer), shown on HA's BabySteps
+dashboard. Exempt the app from battery optimization (the panel offers it), or Android may cut its
+network with the screen off. Rules: `care/duty/Duty.kt`, tests `DutyRulesTest`.
+
 **Android-native extras**
 
 - Home-screen widget and a lock-screen/ongoing timer for feeds and sleep, like
   the watch's ongoing activity.
-- Notifications for the gentle reminders (feed past 3 h, bath past 3 days) and
-  scheduled medications.
+- Notifications for scheduled medications. (Care-window reminders are done: On duty, below.)
 - Share the watch's queue and timer logic with the phone, or have the watch
   use `/api/events/app` too.
 - Release signing and a versioned release build (currently a debug build).

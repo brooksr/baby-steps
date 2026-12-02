@@ -90,6 +90,7 @@ fun SettingsScreen(ui: Ui,state: CareRepository.State) {
     }
     SecondaryButton("Sign-in & account",icon=Lucide.userRound) { ui.navigate(Tab.ACCOUNT) }
     if(!ui.caregiver) NurseryCameraSettings()
+    OnDutySettings()
 
     Panel {
         Heading("${profile.firstName}’s profile",(if(Family.active(ui.profiles).size>1) "${profile.firstName} · " else "")+"${ui.events.size} entries")

@@ -10,6 +10,11 @@
     <!-- The nursery camera's sound keeps playing with the screen off (NurseryPlayer.kt). -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
+    <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
+    <!-- On duty: an exact alarm at the duty-hours start (granted without asking from Android 13). -->
+    <uses-permission android:name="android.permission.USE_EXACT_ALARM" />
+    <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" android:maxSdkVersion="32" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <!-- Optional HTTPS sends metadata only. No storage or camera permission; PCM stays in RAM. -->
     <application
@@ -30,6 +35,13 @@
             android:exported="false" android:foregroundServiceType="microphone" />
         <service android:name=".nursery.NurseryListenService"
             android:exported="false" android:foregroundServiceType="mediaPlayback" />
+        <!-- On duty: care-window and nursery camera alerts while it's this phone's shift. -->
+        <service android:name=".care.duty.DutyService"
+            android:exported="false" android:foregroundServiceType="specialUse">
+            <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="Care reminders and nursery camera alerts for the parent on duty" />
+        </service>
+        <receiver android:name=".care.duty.DutyAlarm" android:exported="false" />
         <!-- MediaPipe Tasks logs usage events to firebaselogging.googleapis.com via Google
              datatransport. Without its registered backend, datatransport discards those events
              instead of uploading them; the receiver URL stays the app's only destination. -->

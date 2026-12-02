@@ -14,6 +14,8 @@ import com.babysteps.nurserysensor.R
 class RecoveryReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context,intent: Intent) {
         if(intent.action !in setOf(Intent.ACTION_BOOT_COMPLETED,Intent.ACTION_MY_PACKAGE_REPLACED)) return
+        // On duty survives a restart or an app update (a specialUse service may start from boot).
+        com.babysteps.nurserysensor.care.duty.DutyService.sync(context)
         if(!MonitoringPreferences(context).wanted) return
         // Android 10 nursery phone: existing consent permits boot recovery. Do NOT
         // start a background microphone on newer Android with while-in-use rules.

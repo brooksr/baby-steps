@@ -42,6 +42,8 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        // On duty keeps running across updates and settings made elsewhere: match the saved settings.
+        com.babysteps.nurserysensor.care.duty.DutyService.sync(this)
         // The Babysteps app, rebuilt natively, with the nursery monitor as its own tab —
         // the one tab the web app does not have, since only this phone has the sensor.
         setContent { CareApp { Dashboard() } }
