@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { BootstrapData } from '../domain/internalApi';
-import { InternalClient, InternalRequestError, internalCacheName } from './internalClient';
+import { InternalClient, InternalRequestError, internalCacheName, mergeRevisions, resolveConflict } from './internalClient';
 const clients: InternalClient[] = [];
 const timestamp = '2026-10-16T12:00:00.000Z';
 function bootstrap(accountId: string,familyId: string): BootstrapData {
@@ -62,6 +62,55 @@ describe('internal offline cache and outbox',() => {
     vi.stubGlobal('fetch',vi.fn(async () => json(latest)));
     await client.retryWithLatest(before.order!);
     const after = (await client.state()).queue[0]; expect(after.command.expectedRevision).toBe(4); expect(after.command.operationId).not.toBe(before.command.operationId);
+  });
+  it('settles a conflict by the later edit and never lets one block the rest of the queue',async () => {
+    expect(resolveConflict({ current:2,own:2,serverUpdatedAt:'2026-12-01T15:30:00Z' })).toBe('rebase');
+    expect(resolveConflict({ changedAt:'2026-12-01T14:00:01Z',current:2,serverUpdatedAt:'2026-12-01T13:59:00Z' })).toBe('rebase');
+    expect(resolveConflict({ changedAt:'2026-12-01T14:00:01Z',current:3,own:2,serverUpdatedAt:'2026-12-01T14:05:00Z' })).toBe('superseded');
+    expect(resolveConflict({ changedAt:'2026-12-01T14:00:01Z',current:2 })).toBe('stop');
+    expect(mergeRevisions({ 'events:a':2,'events:b':1 },{ 'events:a':1,'events:b':4 })).toEqual({ 'events:a':2,'events:b':4 });
+
+    const client = make(); const initial = bootstrap(client.accountId,client.familyId);
+    initial.data.tasks = [{ createdAt:timestamp,id:'edited',status:'open',title:'Before',updatedAt:timestamp }]; initial.revisions['tasks:edited'] = 1;
+    vi.stubGlobal('fetch',vi.fn(async () => json(initial))); await client.bootstrap();
+    await client.queue('tasks','edited','save',{ title:'Mine, earlier' });
+    await client.queue('tasks','edited','save',{ title:'Mine, later' });
+    await client.queue('tasks','fresh','save',{ status:'open',title:'Unrelated' });
+    // Another device edited the task after both of ours: theirs stands, ours waits for review, the rest still sends.
+    const latest = bootstrap(client.accountId,client.familyId);
+    latest.data.tasks = [{ createdAt:timestamp,id:'edited',status:'open',title:'Theirs',updatedAt:'2999-01-01T00:00:00.000Z' }]; latest.revisions['tasks:edited'] = 2;
+    const sent: string[] = [];
+    vi.stubGlobal('fetch',vi.fn(async (input: RequestInfo | URL,init?: RequestInit) => {
+      const url = String(input);
+      if (!url.endsWith('/mutations')) return json(latest);
+      const command = JSON.parse(String(init!.body)); sent.push(command.id);
+      if (command.id === 'edited') return json({ error:'conflict' },409);
+      return json({ collection:'tasks',id:command.id,payload:{ ...command.patch,createdAt:timestamp,updatedAt:timestamp },revision:1 });
+    }));
+    await expect(client.sync()).rejects.toBeInstanceOf(InternalRequestError);
+    expect(sent).toEqual(['edited','fresh']);
+    const state = await client.state();
+    expect(state.queue.map((row) => [row.command.id,row.error])).toEqual([['edited','superseded'],['edited',undefined]]);
+  });
+  it('sends again on top when the only conflict is with its own earlier write',async () => {
+    const client = make(); const initial = bootstrap(client.accountId,client.familyId);
+    vi.stubGlobal('fetch',vi.fn(async () => json(initial))); await client.bootstrap();
+    await client.queue('tasks','task','save',{ status:'open',title:'First' });
+    let revision = 0; const expected: number[] = [];
+    const server = () => { const value = bootstrap(client.accountId,client.familyId); value.revisions['tasks:task'] = revision;
+      value.data.tasks = [{ createdAt:timestamp,id:'task',status:'open',title:'First',updatedAt:'2999-01-01T00:00:00.000Z' }]; return value; };
+    vi.stubGlobal('fetch',vi.fn(async (input: RequestInfo | URL,init?: RequestInit) => {
+      if (!String(input).endsWith('/mutations')) return String(input).includes('/changes?') ? json({ changes:[] }) : json(server());
+      const command = JSON.parse(String(init!.body)); expected.push(command.expectedRevision);
+      if (command.expectedRevision !== revision) return json({ error:'conflict' },409);
+      revision++; return json({ collection:'tasks',id:'task',payload:{ ...command.patch,createdAt:timestamp,updatedAt:'2999-01-01T00:00:00.000Z' },revision });
+    }));
+    await client.sync();
+    // A stale baseline: the second edit was queued claiming revision 0 although the first landed as 1.
+    await client.queue('tasks','task','save',{ title:'Second' });
+    const queued = (await client.state()).queue[0]; await (client as unknown as { cache: { outbox: { put: (row: unknown) => Promise<unknown> } } }).cache.outbox.put({ ...queued,command:{ ...queued.command,expectedRevision:0 } });
+    await client.sync();
+    expect(expected).toEqual([0,0,1]); expect((await client.state()).queue).toEqual([]);
   });
   it('refuses a bootstrap from another signed-in account',async () => {
     const client = make(); vi.stubGlobal('fetch',vi.fn(async () => json(bootstrap('another',client.familyId))));

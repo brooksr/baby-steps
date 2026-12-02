@@ -31,6 +31,46 @@ object InternalProtocol {
             })
         }
     }
+    /** What to do with a queued change the server refused as a conflict (409), after a fresh read. */
+    enum class Conflict { REBASE, SUPERSEDED, STOP }
+
+    fun key(command: JSONObject)=command.optString("collection")+":"+command.optString("id")
+
+    /**
+     * Decides a 409 without a person. [current] is the record's revision on a fresh read, [own] the
+     * revisions this phone's own writes produced, [serverUpdatedAt] the record's stamp on that read.
+     * A record last written by this phone conflicts only with itself (its stored revision was stale),
+     * so the change goes again on top. Otherwise the later edit wins: ours if it was made at or after
+     * the other device's, theirs if after ours. Nothing to compare against stops the queue as before.
+     */
+    fun resolveConflict(op: JSONObject,current: Int?,own: JSONObject,serverUpdatedAt: String?): Conflict {
+        val command=op.optJSONObject("_internalCommand") ?: return Conflict.STOP
+        val key=key(command)
+        if(current!=null && own.has(key) && own.optInt(key)==current) return Conflict.REBASE
+        val theirs=instant(serverUpdatedAt) ?: return Conflict.STOP
+        val ours=changedAt(op) ?: return Conflict.SUPERSEDED
+        return if(ours>=theirs) Conflict.REBASE else Conflict.SUPERSEDED
+    }
+
+    /** When the person made the change: stamped at enqueue, else the edit's own `updatedAt`. */
+    fun changedAt(op: JSONObject): java.time.Instant? {
+        instant(op.optString("queuedAt"))?.let { return it }
+        val source=op.optJSONObject("event") ?: op.optJSONObject("input") ?: op.optJSONObject("profile")
+        return instant(source?.optString("updatedAt"))
+    }
+
+    /** The same change against [revision], as a new operation (the old receipt holds the refused request). */
+    fun rebase(command: JSONObject,revision: Int): JSONObject=command.put("expectedRevision",revision).put("operationId",UUID.randomUUID().toString())
+
+    /** Revisions only grow, so a read that left before a write landed must not lower what that write recorded. */
+    fun mergeRevisions(local: JSONObject?,fresh: JSONObject?): JSONObject {
+        val merged=JSONObject((fresh ?: JSONObject()).toString())
+        if(local!=null) for(k in local.keys()) if(local.optInt(k)>merged.optInt(k,-1)) merged.put(k,local.optInt(k))
+        return merged
+    }
+
+    private fun instant(value: String?)=value?.takeIf { it.isNotEmpty() }?.let { runCatching { java.time.Instant.parse(it) }.getOrNull() }
+
     data class Logger(val id: String,val name: String)
 
     /** Who a parent's watch can log as, from its last bootstrap; empty for a caregiver account or an older Pi. */

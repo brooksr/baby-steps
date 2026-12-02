@@ -133,7 +133,8 @@ object CareRepository {
         val app=context.applicationContext
         withContext(Dispatchers.Main) { load(app) }
         val settings=AppSettings(app)
-        if(settings.internal.selected) { refreshInternal(app,settings.internal); return@withContext }
+        // Reads wait for sends: a read that left before a write landed would hand back the older revisions.
+        if(settings.internal.selected) { sendLock.withLock { refreshInternal(app,settings.internal) }; return@withContext }
         if(!settings.configured) { withContext(Dispatchers.Main) { publish(app,problem="Connect your BabySteps account in Settings → Sign-in & account") }; return@withContext }
         val seen=generation
         try {
@@ -211,6 +212,8 @@ object CareRepository {
             if(op.optString("op")=="addEvent" && internalMeta.optString("role")=="caregiver") op.getJSONObject("input").put("caregiverId",internalMeta.optString("actorProfileId"))
         }
         generation++
+        // When the person made the change, so a conflict can be settled by the later edit.
+        op.put("queuedAt",isoString(Instant.now()))
         outbox.put(op)
         saveOutbox(app)
         publish(app)
@@ -258,7 +261,8 @@ object CareRepository {
         }
     }
 
-    private suspend fun refreshInternal(app: Context,connection: InternalConnection) {
+    /** The fresh read, or null when it failed. Call holding [sendLock]. */
+    private suspend fun refreshInternal(app: Context,connection: InternalConnection): Tracker? {
         val seen=generation
         try {
             val reply=connection.call(connection.familyPath("bootstrap"))
@@ -266,49 +270,123 @@ object CareRepository {
                 withContext(Dispatchers.Main) {
                     if(reply.code==401 || reply.code==403) { server=Tracker.EMPTY; mutable.value=State(loaded=false,pending=outbox.length(),problem="Sign in again to continue. Queued changes are kept.",configured=false) }
                     else publish(app,problem="Could not sync (${reply.code}) · keeping the last copy")
-                }; return
+                }; return null
             }
             val tracker=Tracker.parse(reply.body.getJSONObject("data")); val meta=JSONObject(reply.body.toString()).apply { remove("data") }
             withContext(Dispatchers.Main) {
                 if(loadedScope!=connection.scope) return@withContext
+                meta.put("revisions",InternalProtocol.mergeRevisions(internalMeta.optJSONObject("revisions"),meta.optJSONObject("revisions")))
                 internalMeta=meta; prefs(app).edit().putString("internalMeta",meta.toString()).commit()
                 if(generation==seen) { server=tracker; cacheFile(app).writeText(tracker.toJson().toString()) }
                 publish(app,loaded=true,fetchedAt=Instant.now(),problem=null)
             }
+            return tracker
         } catch(e: CancellationException) { throw e }
-        catch(_: Exception) { withContext(Dispatchers.Main) { publish(app,problem="Offline · changes stay on this phone") } }
+        catch(_: Exception) { withContext(Dispatchers.Main) { publish(app,problem="Offline · changes stay on this phone") }; return null }
     }
+    /**
+     * Sends the outbox in order. A conflict no longer stops everything behind it: it is settled by
+     * [InternalProtocol.resolveConflict] — sent again on top of the latest version, or set aside
+     * (kept for export) when another device's later edit wins. A change the server can never take
+     * (400, 404) is set aside too. Only being offline, signed out or a server fault stops the queue.
+     */
     private suspend fun flushInternal(app: Context,connection: InternalConnection) {
+        val rebased=mutableSetOf<String>()
         while(true) {
             val op=withContext(Dispatchers.Main) { if(outbox.length()>0) outbox.getJSONObject(0) else null } ?: break
             val command=op.optJSONObject("_internalCommand") ?: break
             val reply=try { connection.call(connection.familyPath("mutations"),command) } catch(_: IOException) { break }
+            if(reply.code==409) {
+                val operation=command.optString("operationId")
+                val fresh=if(operation in rebased) null else refreshInternal(app,connection)
+                val key=InternalProtocol.key(command)
+                val decision=withContext(Dispatchers.Main) {
+                    val current=internalMeta.optJSONObject("revisions")?.let { if(it.has(key)) it.optInt(key) else null }
+                    val decision=if(fresh==null) InternalProtocol.Conflict.STOP else InternalProtocol.resolveConflict(op,current,ownRevisions(app),updatedAt(fresh,command))
+                    when(decision) {
+                        InternalProtocol.Conflict.REBASE -> { InternalProtocol.rebase(command,current ?: 0); rebased+=command.getString("operationId"); saveOutbox(app) }
+                        InternalProtocol.Conflict.SUPERSEDED -> setAside(app,op,"superseded","Another device changed this ${label(op).lowercase()} after you did; its version was kept.")
+                        InternalProtocol.Conflict.STOP -> publish(app,problem="A queued change conflicts with another device. Export the queue before resolving it.")
+                    }
+                    decision
+                }
+                if(decision==InternalProtocol.Conflict.STOP) break else continue
+            }
+            if(reply.code==400 || reply.code==404) {
+                withContext(Dispatchers.Main) { setAside(app,op,reply.body.optString("error").ifEmpty { "refused" },
+                    if(reply.code==404) "This ${label(op).lowercase()} was removed on another device." else "The server refused this ${label(op).lowercase()} (${reply.code}).") }
+                continue
+            }
             if(reply.code !in 200..299) {
-                withContext(Dispatchers.Main) { publish(app,problem=if(reply.code==409) "A queued change conflicts with another device. Export the queue before resolving it." else "A queued change was refused (${reply.code}); it is kept.") }; break
+                withContext(Dispatchers.Main) { publish(app,problem="A queued change was refused (${reply.code}); it is kept.") }; break
             }
             withContext(Dispatchers.Main) {
                 val revisions=internalMeta.optJSONObject("revisions") ?: JSONObject()
-                revisions.put(command.getString("collection")+":"+command.getString("id"),reply.body.getInt("revision"))
-                reply.body.optJSONArray("related")?.let { related -> for(i in 0 until related.length()) { val r=related.getJSONObject(i); revisions.put(r.getString("collection")+":"+r.getString("id"),r.getInt("revision")) } }
+                val own=ownRevisions(app)
+                fun landed(key: String,revision: Int) { revisions.put(key,revision); own.put(key,revision) }
+                landed(InternalProtocol.key(command),reply.body.getInt("revision"))
+                reply.body.optJSONArray("related")?.let { related -> for(i in 0 until related.length()) { val r=related.getJSONObject(i); landed(r.getString("collection")+":"+r.getString("id"),r.getInt("revision")) } }
                 internalMeta.put("revisions",revisions)
                 applyResult(op,reply.body.optJSONObject("payload"))
                 outbox=JSONArray().also { next -> for(i in 1 until outbox.length()) next.put(outbox.get(i)) }
+                saveOwnRevisions(app,own)
                 saveOutbox(app); prefs(app).edit().putString("internalMeta",internalMeta.toString()).commit(); publish(app,problem=null)
             }
         }
     }
-    fun pendingExport(context: Context): String { load(context); return outbox.toString(2) }
+
+    /** The server's stamp on the record a command names, from a fresh read. */
+    private fun updatedAt(tracker: Tracker,command: JSONObject): String? {
+        val id=command.optString("id")
+        val json=when(command.optString("collection")) {
+            "events" -> tracker.events.find { it.id==id }?.json
+            "profiles" -> tracker.profiles.find { it.id==id }?.json
+            "shopping" -> tracker.shopping.find { it.id==id }?.json
+            "tasks" -> tracker.tasks.find { it.id==id }?.json
+            else -> null
+        }
+        return json?.optString("updatedAt")?.takeIf { it.isNotEmpty() }
+    }
+
+    /**
+     * Revisions this phone's own writes produced. A conflict with one of them is the phone tripping over
+     * itself, never another device. Kept only for records still queued, so it stays small.
+     */
+    private fun ownRevisions(context: Context)=runCatching { JSONObject(prefs(context).getString("ownRevisions","{}")!!) }.getOrDefault(JSONObject())
+    private fun saveOwnRevisions(context: Context,own: JSONObject) {
+        val queued=(0 until outbox.length()).mapNotNull { outbox.optJSONObject(it)?.optJSONObject("_internalCommand")?.let(InternalProtocol::key) }.toSet()
+        val kept=JSONObject().apply { for(k in own.keys()) if(k in queued) put(k,own.get(k)) }
+        prefs(context).edit().putString("ownRevisions",kept.toString()).apply()
+    }
+
+    /** Takes the head change off the queue without losing it: it stays in the export, with why. */
+    private fun setAside(app: Context,op: JSONObject,reason: String,message: String) {
+        val kept=runCatching { JSONArray(prefs(app).getString("setAside","[]")) }.getOrDefault(JSONArray())
+        kept.put(JSONObject(op.toString()).put("setAsideBecause",reason).put("setAsideAt",isoString(Instant.now())))
+        val recent=JSONArray().also { next -> for(i in maxOf(0,kept.length()-SET_ASIDE_KEPT) until kept.length()) next.put(kept.get(i)) }
+        prefs(app).edit().putString("setAside",recent.toString()).apply()
+        outbox=JSONArray().also { next -> for(i in 1 until outbox.length()) next.put(outbox.get(i)) }
+        saveOutbox(app)
+        refusedFlow.value=message
+        publish(app,problem=null)
+    }
+    private const val SET_ASIDE_KEPT=50
+
+    private fun label(op: JSONObject)=when(op.optString("op")) {
+        "addEvent","updateEvent" -> "Care entry"
+        "deleteEvent" -> "Entry removal"
+        "saveTask","removeTask" -> "Task change"
+        "saveShoppingItem","removeShoppingItem" -> "Shopping change"
+        else -> "Family profile change"
+    }
+    fun pendingExport(context: Context): String {
+        load(context)
+        val setAside=runCatching { JSONArray(prefs(context).getString("setAside","[]")) }.getOrDefault(JSONArray())
+        return if(setAside.length()==0) outbox.toString(2) else JSONObject().put("queued",outbox).put("setAside",setAside).toString(2)
+    }
     fun pendingLabels(context: Context): List<String> {
         load(context)
-        return (0 until outbox.length()).map { index ->
-            when(outbox.getJSONObject(index).optString("op")) {
-                "addEvent","updateEvent" -> "Care entry"
-                "deleteEvent" -> "Entry removal"
-                "saveTask","removeTask" -> "Task change"
-                "saveShoppingItem","removeShoppingItem" -> "Shopping change"
-                else -> "Family profile change"
-            }
-        }
+        return (0 until outbox.length()).map { index -> label(outbox.getJSONObject(index)) }
     }
     suspend fun discardOldest(context: Context) = sendLock.withLock {
         load(context)

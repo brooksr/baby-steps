@@ -298,8 +298,19 @@ when its change cursor reports no updates. Background polling remains incrementa
 Conflicting or offline writes stay queued; refresh never clears an outbox to
 repair a cache.
 The service worker bypasses APIs entirely and separates root/staged app shells.
-Offline writes retain original ids, timestamps and operation ids. Conflicts stay
-queued for explicit retry against the latest version or discard; export is
+Offline writes retain original ids, timestamps and operation ids. A 409 never
+blocks the rest of the queue (it used to, which left a household's phones a day
+apart). After a fresh bootstrap the client settles it (`resolveConflict` in
+`internalClient.ts` and Android's `InternalProtocol`): a record whose current
+revision this client wrote itself is a stale local revision, not another
+device, so the change is sent again on top. Otherwise the later edit wins,
+comparing when the change was queued with the record's `updatedAt`. If the
+other device's edit was later, the PWA keeps the change queued for review
+(explicit retry or discard) and holds only later changes to that same record.
+Android sets it aside in Settings → Show queued changes and shows a snackbar.
+A 400/404 on Android is set aside the same way. Reads never lower a stored
+revision (`mergeRevisions`), and Android runs reads under the same lock as
+sends, so a read in flight while a write lands cannot rewind it. Export is
 available. Reconnect always rechecks authorization. Revocation cannot remotely
 erase data already cached on an offline device; sign-out hides that account's
 screen and retains its pending data in its own namespace.
