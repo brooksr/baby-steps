@@ -20,6 +20,7 @@ import { describeCryContext, getCryContext, isCryMarked, toCryMood, type MarkedC
 import type { DateRange } from '../domain/dateRange';
 import { formatClock, formatDuration, getLocalDateKey } from '../domain/dates';
 import type { NurseryData } from '../domain/nurserySensor';
+import { MiniChart } from './MiniChart';
 import { careEventLabels, type CareEvent, type CareEventType } from '../domain/types';
 
 interface NightReportProps {
@@ -709,6 +710,8 @@ export function NightAverages({ averageRange, events, loadNursery, now: fixedNow
   }
 
   const report = getBabyNightsReport(events, nursery, averageRange, now);
+  // Days whose only daytime sleep was the tail of a night have time but no nap.
+  const napDays = report.napDays.filter((day) => day.naps > 0);
 
   return (
     <section className="section-block night-report night-averages" data-event="sleep">
@@ -742,6 +745,26 @@ export function NightAverages({ averageRange, events, loadNursery, now: fixedNow
               <strong>{report.napMinutes ? minutes(report.napMinutes.average) : '—'}</strong>
               <small>{report.napMinutes ? `${durationRange(report.napMinutes)} range` : 'no naps logged'}</small>
             </article>
+          </div>
+          <div className="chart-grid" aria-label={`Wakes and naps ${scopeLabel}`}>
+            {report.wakes && (
+              <MiniChart
+                event="sleep"
+                label="Wakes/night"
+                stats={report.wakes}
+                total={report.nights.reduce((total, night) => total + night.wakes.length, 0)}
+                values={report.nights.map((night) => ({ label: night.dateKey, value: night.wakes.length }))}
+              />
+            )}
+            {report.napCount && (
+              <MiniChart
+                event="sleep"
+                label="Naps/day"
+                stats={report.napCount}
+                total={napDays.reduce((total, day) => total + day.naps, 0)}
+                values={napDays.map((day) => ({ label: day.dateKey, value: day.naps }))}
+              />
+            )}
           </div>
           <p className="night-note">
             {report.nights.length} of {plural(report.span, 'night')} logged

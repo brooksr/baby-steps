@@ -280,8 +280,25 @@ describe('nights over a span', () => {
     expect(report.wakes).toEqual({ average: 3, max: 4, min: 2 });
     expect(report.longestStretchMinutes?.max).toBe(Math.max(...report.nights.map((night) => night.longestStretchMinutes)));
     expect(report.napMinutes).toEqual({ average: 150, max: 150, min: 150 });
+    expect(report.napCount).toEqual({ average: 2, max: 2, min: 2 });
+    expect(report.napDays).toEqual([{ dateKey: '2026-10-12', minutes: 150, naps: 2 }]);
     expect(report.estimatedNights).toBe(2);
     expect(report.span).toBe(7);
+  });
+
+  it('counts a nap only when most of it falls in the day', () => {
+    const events = [
+      // A night that ran past 7am, and a bedtime just before 7pm: neither is a nap.
+      sleep('2026-10-11T22:00', '2026-10-12T07:40'),
+      sleep('2026-10-12T18:30', '2026-10-12T23:00'),
+      // A midday nap is one.
+      sleep('2026-10-12T12:00', '2026-10-12T13:00'),
+      feed('2026-10-13T02:00')
+    ];
+    const now = new Date('2026-10-14T12:00');
+    const report = getBabyNightsReport(events, null, { from: '2026-10-12', to: '2026-10-12' }, now);
+
+    expect(report.napDays.map((day) => day.naps)).toEqual([1]);
   });
 
   it('takes a calendar range, stopping at the last finished night', () => {

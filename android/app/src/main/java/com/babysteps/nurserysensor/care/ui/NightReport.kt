@@ -31,6 +31,7 @@ import com.babysteps.nurserysensor.care.domain.BabyNights
 import com.babysteps.nurserysensor.care.domain.CryContext
 import com.babysteps.nurserysensor.care.domain.DateRange
 import com.babysteps.nurserysensor.care.domain.Dates
+import com.babysteps.nurserysensor.care.domain.FirstYear
 import com.babysteps.nurserysensor.care.model.EventType
 import com.babysteps.nurserysensor.care.model.isoString
 import org.json.JSONObject
@@ -131,6 +132,12 @@ fun NightAverages(ui: Ui,averageRange: DateRange?,scopeLabel: String) {
                 Metric("Wakes/night",r.wakes?.let { com.babysteps.nurserysensor.care.domain.Units.stat(it.average) } ?: "—",listOfNotNull(r.wakes?.let { if(it.min==it.max) "${it.min.toInt()} range" else "${it.min.toInt()}–${it.max.toInt()} range" }),EventType.SLEEP),
                 Metric("Longest stretch",r.longestStretchMinutes?.let { Dates.duration(it.average) } ?: "—",listOfNotNull(r.longestStretchMinutes?.let { "best ${Dates.duration(it.max)}" }),EventType.SLEEP),
                 Metric("Naps/day",r.napMinutes?.let { Dates.duration(it.average) } ?: "—",listOf(r.napMinutes?.let { "${range(it)} range" } ?: "no naps logged"),EventType.SLEEP)),ui.openDetail)
+            // One bar per finished night and per day with a nap logged, as on the web's chart grid.
+            r.wakes?.let { w -> MiniChart("Wakes/night",EventType.SLEEP,FirstYear.Stats(w.average,w.max,w.min),r.nights.sumOf { it.wakes.size }.toDouble(),
+                r.nights.map { Bar(it.dateKey,it.wakes.size.toDouble()) },onOpen=ui.openDetail) }
+            r.napCount?.let { c -> val days=r.napDays.filter { it.naps>0 }
+                MiniChart("Naps/day",EventType.SLEEP,FirstYear.Stats(c.average,c.max,c.min),days.sumOf { it.naps }.toDouble(),
+                    days.map { Bar(it.dateKey,it.naps.toDouble()) },onOpen=ui.openDetail) }
             Muted("${r.nights.size} of ${plural(r.span,"night")} logged${if(r.estimatedNights>0) " · ${r.estimatedNights} with sleep estimated" else ""}",size=12)
         }
     }

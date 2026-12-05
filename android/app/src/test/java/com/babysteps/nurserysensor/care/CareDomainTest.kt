@@ -201,6 +201,16 @@ class CareDomainTest {
         assertEquals(listOf(at("2026-10-15T22:20"),at("2026-10-16T01:40"),at("2026-10-16T04:15")),night.wakes.map { it.resumed })
     }
 
+    @Test fun napsCountOnlySleepsMostlyInTheDay() {
+        fun sleep(from: String,to: String)=event("sleep",at(from).toString(),"endedAt" to at(to).toString())
+        // A night that ran past 7am and a bedtime just before 7pm are not naps; a midday nap is.
+        val events=listOf(sleep("2026-10-11T22:00","2026-10-12T07:40"),sleep("2026-10-12T18:30","2026-10-12T23:00"),
+            sleep("2026-10-12T12:00","2026-10-12T13:00"),event("feed",at("2026-10-13T02:00").toString(),"method" to "nursing"))
+        val report=BabyNights.report(events,null,DateRange("2026-10-12","2026-10-12"),at("2026-10-14T12:00"))
+        assertEquals(listOf(1),report.napDays.map { it.naps })
+        assertEquals(1.0,report.napCount?.average)
+    }
+
     @Test fun shoppingMatchesNamesLooselyAndKeepsTheCatalogue() {
         assertEquals("oat milk",Shopping.normalize("  Oat-Milk! "))
         val items=listOf(com.babysteps.nurserysensor.care.model.ShoppingItem(JSONObject().put("id","s1").put("name","Oat milk").put("status","done").put("category","dairy")))

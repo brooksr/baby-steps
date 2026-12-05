@@ -1091,7 +1091,11 @@ stays on the phone.
   averages (night sleep, wakes/night, longest stretch, naps/day) over the
   **finished** nights of the Reports period: Week/Month/Year are the last 7/30/365
   nights by the calendar (`getRecentNightsRange`), Custom and Check-Up their
-  ranges, and Day shows the one night with no averages.
+  ranges, and Day shows the one night with no averages. Under the cards,
+  **Wakes/night** and **Naps/day** are charted one bar per night/day
+  (`napDays`: a logged sleep is a nap when more than half of it falls in
+  7am–7pm, so a late wake-up or an early bedtime is not one). The charts are
+  ported to Android (`BabyNights.report` `napDays`, `NightAverages`).
   - **Everything logged is on the track, not in a table**: sleep as bars (solid
     logged, hatched estimated), time awake as gaps, each entry as a dot in its
     event color, wake times underneath (a label too close to the one before drops

@@ -32,6 +32,7 @@ fun explanationFor(title: String): String {
         "Night duty" to "Baby-care entries attributed to this parent between 10pm and 6am. Unattributed entries are not assigned to either parent.",
         "Night sleep" to "Average sleep per finished night in the selected period, 7pm to 7am. Nights with nothing logged are left out rather than counted as perfect nights.",
         "Nights logged" to "Nights with a usable parent sleep entry in the selected period.",
+        "Naps/day" to "Logged daytime sleep, 7am to 7pm, over the days a nap was logged. The card is time napped; the chart counts naps, where a sleep is a nap when more than half of it falls in the day.",
         "Nursing" to "Total recorded nursing time on the selected day. Sessions without a duration do not add minutes.",
         "Nursing L/R" to "The share of single-side nursing sessions recorded on the left and right. Sessions marked both are not forced onto either side.",
         "Outputs" to "Symptoms and body outputs logged in the selected period. Counts describe the log; they do not establish that an input caused an output.",

@@ -622,6 +622,10 @@ export interface BabyNightsReport {
   longestStretchMinutes: NightStat | null;
   /** Logged daytime sleep (7am–7pm) per day, over the days any was logged. */
   napMinutes: NightStat | null;
+  /** Logged naps per day (7am–7pm), over the days any was logged. */
+  napCount: NightStat | null;
+  /** Each day in the span that logged a nap, oldest first, keyed by the evening its night starts. */
+  napDays: Array<{ dateKey: string; minutes: number; naps: number }>;
   /** Nights whose sleep was at least partly worked out rather than logged. */
   estimatedNights: number;
 }
@@ -642,6 +646,16 @@ function stat(values: number[]): NightStat | null {
 function getNapMinutes(sleepSpans: Span[], dateKey: string) {
   const day = { end: getWindow(dateKey).start, start: getWindow(shiftNightKey(dateKey, -1)).end };
   return Math.round(overlapMs(day, sleepSpans) / MINUTE_MS);
+}
+
+/**
+ * Logged sleeps counted as naps of the day before a night: each one with more
+ * than half its length inside 7am–7pm. That keeps a night that ran past 7am
+ * and a bedtime just before 7pm out, while a late nap that spills over counts.
+ */
+function getNapCount(sleepSpans: Span[], dateKey: string) {
+  const day = { end: getWindow(dateKey).start, start: getWindow(shiftNightKey(dateKey, -1)).end };
+  return sleepSpans.filter((span) => overlapMs(day, [span]) * 2 > span.end - span.start).length;
 }
 
 /** The most recent night that has finished — the night under way never is. */
@@ -687,12 +701,16 @@ export function getBabyNightsReport(events: CareEvent[], nursery: NurseryData | 
     })
     .filter((night) => night.tracked && !night.inProgress);
   const sleepSpans = getSleepSpans(events, now.getTime());
-  const naps = keys.map((key) => getNapMinutes(sleepSpans, key)).filter((minutes) => minutes > 0);
+  const napDays = keys
+    .map((key) => ({ dateKey: key, minutes: getNapMinutes(sleepSpans, key), naps: getNapCount(sleepSpans, key) }))
+    .filter((day) => day.minutes > 0);
 
   return {
     estimatedNights: nights.filter((night) => night.estimated).length,
     longestStretchMinutes: stat(nights.map((night) => night.longestStretchMinutes)),
-    napMinutes: stat(naps),
+    napCount: stat(napDays.map((day) => day.naps).filter((count) => count > 0)),
+    napDays,
+    napMinutes: stat(napDays.map((day) => day.minutes)),
     nights,
     sleepMinutes: stat(nights.map((night) => night.sleepMinutes)),
     span: keys.length,

@@ -65,7 +65,12 @@ object BabyNights {
     data class Day(val dateKey: String,val start: Instant,val end: Instant,val upcoming: Boolean,val inProgress: Boolean,val naps: List<Stretch>,
         val items: List<Item>,val openings: List<Unlogged>,val napMinutes: Long,val longestNapMinutes: Long,val heard: List<Cry>)
     data class Stat(val average: Double,val max: Double,val min: Double)
-    data class Report(val nights: List<Night>,val span: Int,val sleepMinutes: Stat?,val wakes: Stat?,val longestStretchMinutes: Stat?,val napMinutes: Stat?,val estimatedNights: Int)
+    data class Report(val nights: List<Night>,val span: Int,val sleepMinutes: Stat?,val wakes: Stat?,val longestStretchMinutes: Stat?,val napMinutes: Stat?,val estimatedNights: Int,
+        /** Logged naps per day, over the days any nap was logged. */
+        val napCount: Stat?=null,
+        /** Each day in the span that logged daytime sleep, oldest first, keyed by the evening its night starts. */
+        val napDays: List<NapDay> =emptyList())
+    data class NapDay(val dateKey: String,val minutes: Long,val naps: Int)
 
     // endsOnFeed: the entry that ends the wake is a timed feed, so no settling follows it.
     private class Cluster(var start: Long,var end: Long,var entries: Int,val items: MutableList<Pair<Long,EventType>>,var resume: Long,val types: MutableSet<EventType>,var endsOnFeed: Boolean=false)
@@ -209,9 +214,13 @@ object BabyNights {
         val nights=keys.map { key -> val w=window(key)
             getNearby(sorted,w.start-MAX_SLEEP_MINUTES*MIN,w.end+MAX_SLEEP_MINUTES*MIN).let { night(it,key,nursery,now) } }.filter { it.tracked && !it.inProgress }
         val spans=sleepSpans(events,now.toEpochMilli())
-        val naps=keys.map { key -> Math.round(overlap(Span(window(shiftNightKey(key,-1)).end,window(key).start),spans).toDouble()/MIN) }.filter { it>0 }
+        // A logged sleep is a nap of the day when more than half of it falls in 7am–7pm, so a night that
+        // ran past 7am and a bedtime just before 7pm are not naps (`getNapCount` on the web).
+        val napDays=keys.map { key -> val day=Span(window(shiftNightKey(key,-1)).end,window(key).start)
+            NapDay(key,Math.round(overlap(day,spans).toDouble()/MIN),spans.count { overlap(day,listOf(it))*2>it.end-it.start }) }.filter { it.minutes>0 }
         return Report(nights,keys.size,stat(nights.map { it.sleepMinutes.toDouble() }),stat(nights.map { it.wakes.size.toDouble() }),
-            stat(nights.map { it.longestStretchMinutes.toDouble() }),stat(naps.map { it.toDouble() }),nights.count { it.estimated })
+            stat(nights.map { it.longestStretchMinutes.toDouble() }),stat(napDays.map { it.minutes.toDouble() }),nights.count { it.estimated },
+            stat(napDays.filter { it.naps>0 }.map { it.naps.toDouble() }),napDays)
     }
 
     private fun getNearby(sorted: List<CareEvent>,from: Long,to: Long): List<CareEvent> {

@@ -86,6 +86,11 @@ describe('NightReport', () => {
     expect(averages.getByText('2.5')).toBeInTheDocument();
     expect(screen.getByText('2 of 7 nights logged · 2 with sleep estimated')).toBeInTheDocument();
 
+    // Wakes per night is charted night by night; with no naps logged there is no nap chart.
+    const charts = within(screen.getByLabelText('Wakes and naps this week'));
+    expect(charts.getByLabelText('Wakes/night chart').querySelectorAll('.chart-column')).toHaveLength(2);
+    expect(charts.queryByLabelText('Naps/day chart')).not.toBeInTheDocument();
+
     rerender(<NightAverages averageRange={null} events={events} now={now} scopeLabel="today" />);
     expect(screen.queryByText('Sleep averages')).not.toBeInTheDocument();
   });
