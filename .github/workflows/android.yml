@@ -43,10 +43,11 @@ jobs:
         run: node android/integration/google-apps-script/receiver.test.mjs
 
       - name: Upload test and lint reports
-        if: always()
+        if: failure()
         uses: actions/upload-artifact@v6
         with:
           name: android-reports
+          retention-days: 3
           path: |
             android/app/build/reports/
             android/wear/build/reports/
@@ -54,9 +55,11 @@ jobs:
           if-no-files-found: ignore
 
       - name: Upload debug APKs
+        if: failure()
         uses: actions/upload-artifact@v6
         with:
           name: android-debug-apks
+          retention-days: 3
           path: |
             android/app/build/outputs/apk/debug/*.apk
             android/wear/build/outputs/apk/debug/*.apk

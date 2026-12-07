@@ -57,9 +57,10 @@ jobs:
           VITE_INTERNAL_API: /api/v1
 
       - name: Upload browser diagnostics
-        if: always()
+        if: failure()
         uses: actions/upload-artifact@v6
         with:
           name: browser-diagnostics
+          retention-days: 3
           path: test-results/
           if-no-files-found: ignore
